@@ -252,6 +252,13 @@ const SCRIPTS = {
   async fail(sid) {
     throw Object.assign(new Error("boom"), { opencode: { type: "provider.auth", message: "Invalid API key", status: 401 } });
   },
+  // The shared SQLite database was busy (another server was writing): OpenCode's two messages.
+  async statement() {
+    throw Object.assign(new Error("Failed to execute statement"), { opencode: { type: "UnknownError", message: "Failed to execute statement" } });
+  },
+  async storage() {
+    throw Object.assign(new Error("Storage is in use by another process"), { opencode: { type: "UnknownError", message: "Storage is in use by another process" } });
+  },
   async retry(sid, msg) {
     emit("session.retry.scheduled", { sessionID: sid, assistantMessageID: msg, attempt: 1, at: Date.now(), error: { type: "provider.overloaded", message: "Overloaded" } });
     say(sid, msg, "Recovered.");

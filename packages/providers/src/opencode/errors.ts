@@ -5,6 +5,13 @@ const CONTEXT = /context (window|length)|too long|maximum context|prompt is too 
 const QUOTA = /quota|usage limit|insufficient|billing|credit|exceeded your/i;
 const TRANSIENT =
   /overload|unavailable|timeout|timed out|econnreset|connection|network|socket|stream|temporar/i;
+/**
+ * OpenCode's shared SQLite database refused a statement because another server was writing
+ * (`SQLITE_BUSY`/`SQLITE_LOCKED`, a migration lock, or a disk that filled up). The session is
+ * fine: the same statement works once the other writer is done, so the turn is retried.
+ */
+const STORAGE_BUSY =
+  /failed to execute statement|storage is in use by another process|database (?:is )?locked|sqlite_(?:busy|locked)/i;
 /** OpenCode's error type when it has no usable model for the session. */
 const NO_ROUTE = "provider.no-route";
 /** OpenCode's plain "the session's folder doesn't list this model" message. */
@@ -30,6 +37,8 @@ export function classifyOpenCodeError(
     return { kind: "auth" };
   }
   if (CONTEXT.test(text)) return { kind: "context_full" };
+  // Temporary trouble in the shared database, not the session (issue #10).
+  if (STORAGE_BUSY.test(text)) return { kind: "transient" };
   const retryAt =
     typeof error.retryAfterMs === "number" && error.retryAfterMs > 0
       ? new Date(now + error.retryAfterMs).toISOString()
