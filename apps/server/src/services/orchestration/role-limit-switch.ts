@@ -18,6 +18,7 @@ import { projectDefaultProvider } from "../projects/project-config";
 import type { ProjectService } from "../projects/project-service";
 import { effortFor, findModel } from "../providers/model-choice";
 import type { RunnerPort } from "../runner-port";
+import { continueMessage } from "../sessions/auto-retry";
 import type { SessionRepo } from "../sessions/repo";
 import type { SessionService } from "../sessions/session-service";
 import {
@@ -87,7 +88,9 @@ export function switchInboxId(role: Session["role"], projectId: string | null): 
  * Every model limited: the message is kept and tried again when the earliest limit resets
  * (the notice says when). A sign-in error or a broken prompt never causes a switch: only a
  * usage limit does. Agent sessions move models on their provider only; another provider is a
- * handoff, which they wait for the user (or the auto-retry) to make.
+ * handoff, which they wait for the user (or the auto-retry) to make. Once an agent has moved,
+ * its failed turn is continued at once on the new model (the auto-retry's message), instead
+ * of waiting for the old model's limit to reset.
  */
 export class RoleLimitSwitch {
   /** The last message sent to each role session, to send again if its turn hits a limit. */
@@ -95,7 +98,10 @@ export class RoleLimitSwitch {
   /** Notices for a new role session, shown in its first turn. */
   private readonly pending = new Map<string, { data: ProviderSwitchData; message: string }>();
   /** The limit a switch under way acts on, by the session that hit it. */
-  private readonly hits = new Map<string, { retryAt: string | null; at: TurnRef }>();
+  private readonly hits = new Map<
+    string,
+    { retryAt: string | null; at: TurnRef; error: AgentEventOf<"turn.failed">["error"] }
+  >();
   /** Messages waiting for every model's limit to reset, by session. */
   private readonly waiting = new Map<
     string,
@@ -137,6 +143,7 @@ export class RoleLimitSwitch {
         this.hits.set(session.id, {
           retryAt: event.error.retryAt ?? null,
           at: { threadId: event.threadId, turnId: event.turnId },
+          error: event.error,
         });
         this.work = this.work
           .then(() => this.switch(session.id))
@@ -260,6 +267,15 @@ export class RoleLimitSwitch {
       };
       this.notice(sessionId, hit.at, data, this.text(data));
       if (first) this.deps.sessions.adoptQueued(sessionId, [first]);
+      // An agent's failed turn carries on at once on the new model: the message the automatic
+      // retry would send, instead of a wait for the old model's limit to reset.
+      else if (!role)
+        this.deps.sessions.adoptQueued(sessionId, [
+          {
+            input: { text: continueMessage(hit.error), attachments: [], from: "codeden" },
+            from: "codeden",
+          },
+        ]);
       return;
     }
     try {
