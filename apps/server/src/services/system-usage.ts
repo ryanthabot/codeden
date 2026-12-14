@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import os from "node:os";
 import type { GpuUsage, SystemUsage } from "@codeden/contracts";
 
@@ -92,9 +93,18 @@ function run(command: string, args: string[]): Promise<string> {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
+ * Linux `/proc/meminfo`: `MemAvailable` is what a program can still use (free memory plus the
+ * reclaimable cache), while Node's free memory counts only the free pages, like on a Mac.
+ */
+export function parseMeminfoAvailable(stdout: string): number | null {
+  const kb = Number(/^MemAvailable:\s+(\d+) kB$/m.exec(stdout)?.[1]);
+  return Number.isFinite(kb) && kb > 0 ? kb * 1024 : null;
+}
+
+/**
  * Free memory the OS reports, the way the System panel measures it (on macOS the reclaimable
- * pages `vm_stat` counts, not just Node's free ones). Shared admission reads it too: no turn
- * starts while it is below the reserve (issue #4).
+ * pages `vm_stat` counts, on Linux `MemAvailable`, not just Node's free ones). Shared admission
+ * reads it too: no turn starts while it is below the reserve (issue #4).
  */
 export async function availableMemory(): Promise<number> {
   if (process.platform === "darwin") {
@@ -102,6 +112,12 @@ export async function availableMemory(): Promise<number> {
       .then(parseVmStat)
       .catch(() => null);
     if (fromVmStat !== null) return fromVmStat;
+  }
+  if (process.platform === "linux") {
+    const fromMeminfo = await readFile("/proc/meminfo", "utf8")
+      .then(parseMeminfoAvailable)
+      .catch(() => null);
+    if (fromMeminfo !== null) return fromMeminfo;
   }
   return os.freemem();
 }
