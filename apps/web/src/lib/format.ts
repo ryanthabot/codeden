@@ -21,6 +21,13 @@ export function ago(iso: string, now = Date.now()): string {
   return d === 1 ? "yesterday" : `${d} days ago`;
 }
 
+/** Full local date+time for timestamps like "Last updated". */
+export function formatDateTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "Unknown";
+  return d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+}
+
 /** "09:00": the time of day, 24-hour. */
 const hourMinute = (d: Date) =>
   d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
