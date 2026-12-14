@@ -4,6 +4,7 @@ import {
   type ControlStuck,
   type ControlSummary,
   type ControlWentLive,
+  type FactoryItemStage,
   type FactoryLoop,
   type GitHubIssueRef,
   type GitHubPrRef,
@@ -11,10 +12,12 @@ import {
   type InboxItem,
   inboxWaitsOnYou,
   isFactorySession,
+  type MergeCheck,
   type Project,
   type Session,
 } from "@codeden/contracts";
 import { localDay } from "../factory/policy";
+import { factoryProof, sessionPrProof } from "./proof";
 
 /**
  * The control page's daily summary across projects: what went live today, what is stuck (and
@@ -33,6 +36,11 @@ export interface ControlFactoryItem {
   pr: GitHubPrRef | null;
   issue: GitHubIssueRef | null;
   sessionId: string | null;
+  /** Its stage, note, merge commit and merge checks: what its proof reads. */
+  stage: FactoryItemStage;
+  note: string | null;
+  mergeSha: string | null;
+  checks: MergeCheck[];
 }
 
 /** A factory item that waits on a person (`needsYouItems`), with what it needs. */
@@ -84,10 +92,10 @@ export type ControlSession = Pick<
   | "archivedAt"
 >;
 
-/** A PR from the GitHub projection, merged ones included. */
+/** A PR from the GitHub projection, merged ones included, with its head checks. */
 export type ControlPr = Pick<
   GithubPr,
-  "projectId" | "number" | "title" | "url" | "state" | "sessionId" | "mergedAt"
+  "projectId" | "number" | "title" | "url" | "state" | "sessionId" | "mergedAt" | "checks"
 >;
 
 /** Everything the pure aggregation reads. Tests script it; the server gathers it. */
@@ -174,6 +182,7 @@ export function buildControlSummary(input: ControlInputs): ControlSummary {
         issue: item.issue,
         reverted: item.reverted,
         at: item.mergedAt,
+        proof: factoryProof(item),
       });
     }
   }
@@ -198,6 +207,7 @@ export function buildControlSummary(input: ControlInputs): ControlSummary {
       issue: session?.issue ?? null,
       reverted: false,
       at: pr.mergedAt,
+      proof: sessionPrProof(pr),
     });
   }
   for (const bucket of buckets.values())

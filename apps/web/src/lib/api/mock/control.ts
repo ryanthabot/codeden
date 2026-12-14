@@ -1,9 +1,11 @@
 import {
   type ControlNeedsAnswer,
   type ControlProject,
+  type ControlProof,
   type ControlStuck,
   ControlSummary,
   type ControlWentLive,
+  type FactoryWorkItem,
   inboxWaitsOnYou,
 } from "@codeden/contracts";
 import type { FactoryApi } from "../factory-api";
@@ -11,6 +13,62 @@ import type { MockWorld } from "./world";
 
 const dayOf = (iso: string | null | undefined): string | null =>
   iso ? new Date(iso).toLocaleDateString("en-CA") : null;
+
+/**
+ * The proof of a demo work item, from the counts the Factory view carries. It says what it
+ * doesn't know ("not checked") instead of filling it in: merged is not live.
+ */
+function mockProof(item: FactoryWorkItem): ControlProof {
+  const reverted = item.stage === "reverted";
+  const live = reverted
+    ? "not_live"
+    : item.stage === "watching"
+      ? "not_yet"
+      : item.stage === "merged" && !item.note
+        ? "live"
+        : "not_checked";
+  const liveDetail = reverted
+    ? "Reverted after the merge"
+    : live === "not_yet"
+      ? "CI on the default branch is still running"
+      : live === "live"
+        ? "CI on the default branch passed after it"
+        : (item.note ?? "CI on the default branch after the merge was not checked");
+  const notChecked = [
+    ...(item.pr ? [] : ["Pull request: none"]),
+    ...(item.checks ? [] : ["Merge checks: none recorded"]),
+    ...(live === "live" ? [] : ["CI on the default branch after the merge"]),
+    "Screenshots: not checked",
+    "Test results: not checked",
+  ];
+  return {
+    merged: item.mergedAt !== null,
+    mergedAt: item.mergedAt,
+    mergeSha: null,
+    live,
+    liveDetail,
+    checks: item.checks
+      ? [
+          {
+            name: "merge_checks",
+            label: "Merge checks",
+            state:
+              item.checks.failed > 0
+                ? "fail"
+                : item.checks.passed < item.checks.total
+                  ? "pending"
+                  : "pass",
+            detail: `${item.checks.passed} passed, ${item.checks.failed} failed of ${item.checks.total}`,
+            url: null,
+          },
+        ]
+      : [],
+    evidence: item.pr
+      ? [{ kind: "checks", label: `PR #${item.pr.number} checks`, url: item.pr.url }]
+      : [],
+    notChecked,
+  };
+}
 
 /** The control page's summary from the mock world and the demo factory statuses. */
 export async function mockControlSummary(
@@ -42,6 +100,7 @@ export async function mockControlSummary(
           issue: item.issue,
           reverted: item.stage === "reverted",
           at: item.mergedAt,
+          proof: mockProof(item),
         });
       }
       if (status.loopState === "paused" && status.pausedReason) {

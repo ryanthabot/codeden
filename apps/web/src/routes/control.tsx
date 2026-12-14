@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { EmptyState, SectionLabel } from "@/components/common/bits";
+import { LiveBadge, ProofLine } from "@/components/control/proof-row";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useClient } from "@/lib/api";
@@ -75,23 +76,31 @@ function RowLink({
 
 function WentLiveRow({ entry, projectId }: { entry: ControlWentLive; projectId: string | null }) {
   return (
-    <RowLink
-      projectId={projectId}
-      itemId={entry.itemId}
-      sessionId={entry.sessionId}
-      prUrl={entry.pr?.url ?? null}
-    >
-      <Rocket className="size-3 shrink-0 text-status-done" aria-hidden />
-      <span className="truncate">{entry.title}</span>
-      {entry.reverted && (
-        <span className="shrink-0 rounded-full bg-status-failed/10 px-1.5 text-3xs text-status-failed">
-          reverted
+    <div className="rounded-md" data-testid="control-finished">
+      <RowLink
+        projectId={projectId}
+        itemId={entry.itemId}
+        sessionId={entry.sessionId}
+        prUrl={entry.pr?.url ?? null}
+      >
+        <Rocket className="size-3 shrink-0 text-status-done" aria-hidden />
+        <span className="truncate">{entry.title}</span>
+        {entry.reverted && (
+          <span className="shrink-0 rounded-full bg-status-failed/10 px-1.5 text-3xs text-status-failed">
+            reverted
+          </span>
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          <LiveBadge proof={entry.proof} />
+          <span className={cn(meta, "hidden sm:inline")}>
+            {entry.source === "factory" ? "Factory" : "Session"}
+          </span>
         </span>
-      )}
-      <span className={cn(meta, "ml-auto")}>
-        {entry.source === "factory" ? "Factory" : "Session"}
-      </span>
-    </RowLink>
+      </RowLink>
+      <div className="pr-1.5 pb-1 pl-5">
+        <ProofLine proof={entry.proof} />
+      </div>
+    </div>
   );
 }
 
@@ -185,8 +194,8 @@ function ProjectCard({ entry }: { entry: ControlProject }) {
       <div className="space-y-3">
         <Section
           icon={<Rocket className="size-3" aria-hidden />}
-          title="Went live"
-          empty="Nothing went live today."
+          title="Merged today"
+          empty="Nothing merged today."
           count={entry.wentLive.length}
           more={
             entry.wentLive.length > CAP && projectId ? (
@@ -316,7 +325,7 @@ export function ControlPage() {
             )
           ) : count === 0 ? (
             <EmptyState icon={<CircleCheck />} title="All quiet" className="py-24">
-              Nothing went live today, nothing is stuck, and nothing needs an answer.
+              Nothing merged today, nothing is stuck, and nothing needs an answer.
             </EmptyState>
           ) : (
             <div className="grid items-start gap-3 md:grid-cols-2 xl:grid-cols-3">

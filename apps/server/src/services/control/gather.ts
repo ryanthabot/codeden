@@ -31,6 +31,10 @@ export function controlSummary(s: AppServices): ControlSummary {
           pr: item.pr,
           issue: item.issue,
           sessionId: item.builderSessionId,
+          stage: item.stage,
+          note: item.note,
+          mergeSha: item.mergeSha,
+          checks: item.checks,
         })),
         needsYou: needsYouItems(s.factory.ctx, projectId).map(({ item, need }) => ({
           itemId: item.id,

@@ -70,6 +70,7 @@ const pr = (over: Partial<ControlPr> = {}): ControlPr => ({
   state: "merged",
   sessionId: null,
   mergedAt: TS,
+  checks: { state: "success", total: 0, passed: 0, failed: 0, pending: 0, checks: [] },
   ...over,
 });
 
@@ -111,6 +112,10 @@ describe("control page daily summary", () => {
                   pr: { number: 12, url: "https://github.com/acme/shop/pull/12", state: "merged" },
                   issue: null,
                   sessionId: "fs1",
+                  stage: "merged",
+                  note: null,
+                  mergeSha: "abc1234",
+                  checks: [],
                 },
                 {
                   id: "fi_2",
@@ -120,6 +125,10 @@ describe("control page daily summary", () => {
                   pr: { number: 13, url: "https://github.com/acme/shop/pull/13", state: "merged" },
                   issue: null,
                   sessionId: "fs2",
+                  stage: "reverted",
+                  note: "Reverted after CI failed",
+                  mergeSha: "def5678",
+                  checks: [],
                 },
                 {
                   id: "fi_3",
@@ -129,6 +138,10 @@ describe("control page daily summary", () => {
                   pr: null,
                   issue: null,
                   sessionId: null,
+                  stage: "merged",
+                  note: null,
+                  mergeSha: null,
+                  checks: [],
                 },
               ],
             })
@@ -302,6 +315,10 @@ describe("control page daily summary", () => {
               pr: null,
               issue: null,
               sessionId: null,
+              stage: "merged",
+              note: null,
+              mergeSha: null,
+              checks: [],
             },
           ],
         }),
