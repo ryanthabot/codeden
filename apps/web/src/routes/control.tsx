@@ -28,8 +28,11 @@ import { PageHeader } from "./page-header";
 /** Most entries shown per section on the one screen; the rest are one link away. */
 const CAP = 4;
 
+// Touch screens get a full-height row (44 px) to tap; the mouse layout keeps its compact rows.
 const row =
-  "flex min-h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs hover:bg-accent focus-visible:bg-accent";
+  "flex min-h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs hover:bg-accent focus-visible:bg-accent pointer-coarse:min-h-11 pointer-coarse:py-2";
+const moreLink =
+  "mt-0.5 inline-block px-1.5 text-3xs text-primary hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center";
 const meta = "shrink-0 text-3xs text-muted-foreground tabular-nums";
 
 /** Where a row goes: the factory item, else the session, else the PR, else nowhere. */
@@ -181,7 +184,10 @@ function ProjectCard({ entry }: { entry: ControlProject }) {
   const stuck = entry.stuck.slice(0, CAP);
   const answers = entry.needsAnswer.slice(0, CAP);
   return (
-    <article className="rounded-xl border border-border bg-card p-3" data-testid="control-project">
+    <article
+      className="min-w-0 rounded-xl border border-border bg-card p-3"
+      data-testid="control-project"
+    >
       <h2 className="mb-2.5 truncate text-sm font-medium">
         {projectId ? (
           <Link to="/projects/$projectId" params={{ projectId }} className="hover:underline">
@@ -199,11 +205,7 @@ function ProjectCard({ entry }: { entry: ControlProject }) {
           count={entry.wentLive.length}
           more={
             entry.wentLive.length > CAP && projectId ? (
-              <Link
-                className="mt-0.5 inline-block px-1.5 text-3xs text-primary hover:underline"
-                to="/projects/$projectId"
-                params={{ projectId }}
-              >
+              <Link className={moreLink} to="/projects/$projectId" params={{ projectId }}>
                 +{entry.wentLive.length - CAP} more
               </Link>
             ) : null
@@ -222,11 +224,7 @@ function ProjectCard({ entry }: { entry: ControlProject }) {
           count={entry.stuck.length}
           more={
             entry.stuck.length > CAP && projectId ? (
-              <Link
-                className="mt-0.5 inline-block px-1.5 text-3xs text-primary hover:underline"
-                to="/projects/$projectId"
-                params={{ projectId }}
-              >
+              <Link className={moreLink} to="/projects/$projectId" params={{ projectId }}>
                 +{entry.stuck.length - CAP} more
               </Link>
             ) : null
@@ -245,10 +243,7 @@ function ProjectCard({ entry }: { entry: ControlProject }) {
           count={entry.needsAnswer.length}
           more={
             entry.needsAnswer.length > CAP ? (
-              <Link
-                className="mt-0.5 inline-block px-1.5 text-3xs text-primary hover:underline"
-                to="/inbox"
-              >
+              <Link className={moreLink} to="/inbox">
                 +{entry.needsAnswer.length - CAP} more · open the inbox
               </Link>
             ) : null
@@ -303,7 +298,7 @@ export function ControlPage() {
           <Button
             variant="ghost"
             size="icon-sm"
-            className="text-muted-foreground"
+            className="text-muted-foreground pointer-coarse:size-10"
             aria-label="Refresh"
             title="Refresh"
             onClick={() => void summary.refetch()}
@@ -315,6 +310,8 @@ export function ControlPage() {
       />
       <div className="min-h-0 flex-1 overflow-y-auto scroll-thin">
         <div className="mx-auto w-full max-w-6xl px-4 py-4 sm:px-6" data-testid="control-page">
+          {/* The project grid is grid-cols-1, not a bare single column: a long nowrap row
+              must shrink and truncate on a phone instead of widening past the screen. */}
           {!data ? (
             summary.isError ? (
               <EmptyState icon={<CircleX />} title="Couldn't load the summary" className="py-24">
@@ -328,7 +325,7 @@ export function ControlPage() {
               Nothing merged today, nothing is stuck, and nothing needs an answer.
             </EmptyState>
           ) : (
-            <div className="grid items-start gap-3 md:grid-cols-2 xl:grid-cols-3">
+            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2 xl:grid-cols-3">
               {data.projects.map((p) => (
                 <ProjectCard key={p.projectId ?? "workspace"} entry={p} />
               ))}
