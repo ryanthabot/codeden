@@ -5,6 +5,7 @@ import {
   isTurnRunningError,
   TURN_RUNNING_TEXT,
 } from "../sessions/outbox-holds";
+import { isTurnLimitError } from "../sessions/turn-slots";
 import type { FactoryContext } from "./context";
 import { builderResume } from "./prompts";
 import { isBusy } from "./sessions";
@@ -214,7 +215,7 @@ async function resumeBuilder(
   } catch (error) {
     const why = errorMessage(error);
     ctx.log?.(`factory: ${item.id}: could not tell the builder to carry on: ${why}`);
-    if (isTransientRunnerError(error) || isTurnRunningError(error)) {
+    if (isTransientRunnerError(error) || isTurnRunningError(error) || isTurnLimitError(error)) {
       ctx.store.updateItem(item.id, (i) => ({ ...i, note: `${RETRY_NOTE} (${why})` }), {
         touch: false,
       });

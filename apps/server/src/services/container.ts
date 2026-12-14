@@ -62,11 +62,13 @@ import { SessionRepo } from "./sessions/repo";
 import { SessionService } from "./sessions/session-service";
 import { StartSlots } from "./sessions/start-slots";
 import { StorageMeter } from "./sessions/storage-meter";
+import { resolveTurnLimit, TurnSlots } from "./sessions/turn-slots";
 import { UnwatchedApprovals, type UnwatchedApprovalsDeps } from "./sessions/unwatched-approvals";
 import { WorktreeCleanup, type WorktreeCleanupDeps } from "./sessions/worktree-cleanup";
 import { ClaudeSdkService } from "./setup/claude-sdk";
 import { SetupService } from "./setup/setup-service";
 import { execLocate, type Locate } from "./setup/tool-lookup";
+import { availableMemory } from "./system-usage";
 import { CliUpdateService } from "./updates/cli-updates";
 import { DesktopUpdateService } from "./updates/desktop";
 import { notesSources, updateRegistry } from "./updates/registry";
@@ -165,6 +167,8 @@ export interface AppServices {
   redetector: ProjectRedetector;
   sessionRepo: SessionRepo;
   sessions: SessionService;
+  /** The shared pool of running turns across every project (issue #4). */
+  turnSlots: TurnSlots;
   /** The queued-message tray: list, edit, delete and send-now. */
   queue: QueueService;
   lifecycle: SessionLifecycle;
@@ -236,6 +240,14 @@ export function createServices(opts: ServicesOptions): AppServices {
   // utility jobs yield to them while the machine is busy (#5).
   const startSlots = new StartSlots(opts.parallelStarts);
   const homeSlots = () => startSlots.busy(opts.runner.runnerId() ?? "home");
+  // One pool of running turns for the whole server, shared by every project (issue #4): its
+  // size and memory reserve are read from the settings on each admission, so a change applies
+  // to the next turn.
+  const turnSlots = new TurnSlots({
+    limit: () => resolveTurnLimit(opts.settings.get().sessions.maxConcurrentTurns),
+    availableMemory,
+    reserveBytes: () => opts.settings.get().sessions.memoryReserveGb * 1024 ** 3,
+  });
   const utility =
     opts.utility ??
     new ProviderUtilityService({
@@ -302,6 +314,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     sandboxes,
     tokenSaver: () => opts.settings.get().tokenSaver,
     startSlots,
+    turnSlots,
     log: opts.log,
   });
   // Before the session service: a start in a project the start-up check hasn't reached checks it.
@@ -327,6 +340,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     utility,
     sandboxes,
     projectChecks: redetector,
+    turnSlots,
   });
   const checksLoop = new ChecksLoop({
     db: opts.db,
@@ -366,6 +380,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     settings: opts.settings,
     utility,
     tokens: mcpTokens,
+    turnSlots,
     ...(opts.presence ? { presence: opts.presence } : {}),
     log: opts.log,
   });
@@ -515,6 +530,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     redetector,
     sessionRepo,
     sessions,
+    turnSlots,
     queue,
     lifecycle,
     recovery: new SessionRecovery({

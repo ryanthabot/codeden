@@ -69,6 +69,7 @@ import type { SessionRepo, StoredStartMeta } from "./repo";
 import { planReview } from "./review";
 import { sweepStalledStarts as sweepStarts } from "./start-progress";
 import { startWorkspace } from "./start-workspace";
+import { TurnLimitError, type TurnSlots, type TurnWait, unlimitedTurnSlots } from "./turn-slots";
 
 export interface SessionServiceDeps extends RunnerDeps {
   repo: SessionRepo;
@@ -93,6 +94,11 @@ export interface SessionServiceDeps extends RunnerDeps {
    * hasn't reached it yet (#425). Without it, starts trust the record as it is.
    */
   projectChecks?: Pick<ProjectRedetector, "current">;
+  /**
+   * The turns running at once across every project (issue #4). Without it, turns are not
+   * limited by the shared pool.
+   */
+  turnSlots?: TurnSlots;
 }
 
 /** What the session service needs from the checks loop (`ChecksLoop`). */
@@ -133,12 +139,16 @@ export class SessionService {
    * waits in the queue, which moves on with the rest, instead of starting a turn on it.
    */
   private readonly retiring = new Set<string>();
+  private readonly turns: TurnSlots;
+  /** Sessions whose queue waits for a shared turn: retried when one frees (issue #4). */
+  private readonly turnWaiters = new Set<string>();
 
   constructor(private readonly deps: SessionServiceDeps) {
     this.holds = new OutboxHolds({
       retryMs: deps.outboxRetryMs,
       onRetry: (id) => void this.flushOutbox(id).catch(() => undefined),
     });
+    this.turns = deps.turnSlots ?? unlimitedTurnSlots();
   }
 
   setInputDecorator(fn: InputDecorator): void {
@@ -460,6 +470,13 @@ export class SessionService {
     try {
       await this.sendNow(session, req.input, from);
     } catch (error) {
+      // A full shared turn limit is not a failure: the message waits in the queue, and the
+      // session says why and its place in line (issue #4). A caller that asked to reject on a
+      // busy session gets the error instead, so its scheduler retries.
+      if (error instanceof TurnLimitError && req.whenBusy !== "reject") {
+        this.markTurnWait(id, error.wait);
+        return this.enqueue(id, req.input, from, place);
+      }
       if (error instanceof RunnerLoginRequired && from === "user") {
         const queued = this.enqueue(id, req.input, from, place);
         this.waitForLogin(id, error);
@@ -668,6 +685,14 @@ export class SessionService {
         this.deps.outbox.restore(next);
         return;
       }
+      // The shared turn limit is full: the message goes back in its place and waits for a slot
+      // (the session says why), never failing the session (issue #4).
+      if (error instanceof TurnLimitError) {
+        this.deps.outbox.restore(next);
+        this.markTurnWait(id, error.wait);
+        this.holds.hold(id, true);
+        return;
+      }
       const transient = isTransientRunnerError(error);
       this.holds.hold(id, transient);
       this.deps.outbox.restore(next);
@@ -687,6 +712,61 @@ export class SessionService {
         waiting: { reason: error.message, login: error.login, retryAt: new Date().toISOString() },
       },
     }));
+  }
+
+  /** The session waits for a shared turn: say why and its place in line (issue #4). */
+  private markTurnWait(id: string, wait: TurnWait): void {
+    this.turnWaiters.add(id);
+    this.deps.repo.update(id, (s) => ({
+      ...s,
+      workspace: {
+        ...s.workspace,
+        waiting: {
+          code: "turn",
+          reason: wait.reason,
+          position: wait.position,
+          retryAt: new Date().toISOString(),
+        },
+      },
+    }));
+  }
+
+  /** A turn is starting for the session: it no longer waits for one. */
+  private clearTurnWait(id: string): void {
+    this.turnWaiters.delete(id);
+    const found = this.deps.repo.find(id);
+    if (found?.session.workspace?.waiting?.code !== "turn") return;
+    this.deps.repo.update(id, (s) => ({
+      ...s,
+      workspace: { ...s.workspace, waiting: undefined },
+    }));
+  }
+
+  /**
+   * A shared turn ended: retry what waited for one, in line (issue #4). Queued starts go back
+   * through the queue drain (`SessionLifecycle`); queued messages are delivered now. The queues
+   * are persisted, so a restart retries them too (`SessionRecovery`).
+   */
+  resumeTurnWaiters(): void {
+    for (const id of new Set([...this.turnWaiters, ...this.turns.waitingIds()])) {
+      const found = this.deps.repo.find(id);
+      if (!found) {
+        this.turnWaiters.delete(id);
+        continue;
+      }
+      if (found.session.workspace?.waiting?.code === "turn") {
+        this.deps.repo.update(id, (s) => ({
+          ...s,
+          workspace: { ...s.workspace, waiting: undefined },
+        }));
+      }
+      if (this.deps.outbox.count(id) > 0) {
+        this.holds.release(id);
+        void this.flushOutbox(id).catch(() => undefined);
+      } else if (found.session.status !== "queued") {
+        this.turnWaiters.delete(id);
+      }
+    }
   }
   /** A runner is ready again: retry the paused deliveries of its sessions (§4.2). */
   releaseOutboxes(which?: (sessionId: string) => boolean): void {
@@ -708,7 +788,15 @@ export class SessionService {
     if (this.delivering.has(id)) return;
     const session = this.deps.repo.get(id);
     if (inArchivedProject(this.deps.projects, session) || isArchivedRoleSession(session)) return;
-    await this.sendNow(session, { text, attachments: [], from: "codeden" }, "codeden");
+    try {
+      await this.sendNow(session, { text, attachments: [], from: "codeden" }, "codeden");
+    } catch (error) {
+      // No shared turn now: the continue message waits in the queue instead of failing the
+      // recovered session (issue #4).
+      if (!(error instanceof TurnLimitError)) throw error;
+      this.markTurnWait(id, error.wait);
+      this.deps.outbox.push(id, { text, attachments: [] }, "codeden");
+    }
   }
 
   sessionsWithQueuedMessages(): string[] {
@@ -805,7 +893,13 @@ export class SessionService {
         "Another task is using this checkout. Wait for it to finish or fork it.",
         "workspace_busy",
       );
+    // The shared turn limit comes after the session's own refusals, before the runner: a full
+    // pool keeps the turn queued, never half-started (issue #4).
+    const turn = await this.turns.admit(session);
+    if (!turn.granted) throw new TurnLimitError(turn.wait);
+    this.clearTurnWait(session.id);
     this.delivering.add(session.id);
+    let started = false;
     try {
       // A new message takes over from a check run; the loop's own message comes after its run.
       await this.checkRuns?.cancel(session.id, "superseded");
@@ -817,8 +911,12 @@ export class SessionService {
         decorated.failed?.(error);
         throw error;
       }
+      started = true;
       decorated.delivered?.();
     } finally {
+      // A turn that never reached the runner gives its shared slot back; one that started is
+      // released when it ends (`SessionLifecycle`).
+      if (!started) turn.release();
       this.delivering.delete(session.id);
       // The turn may have ended before the runner's answer: the flush its end triggered found
       // this delivery in flight and skipped, so nothing else would send what queued up.

@@ -7,6 +7,7 @@ import {
 } from "@codeden/contracts";
 import { errorMessage } from "../errors";
 import { isTransientRunnerError, isTurnRunningError } from "../sessions/outbox-holds";
+import { isTurnLimitError } from "../sessions/turn-slots";
 import { CI_KICK_NUDGE } from "./ci-kick";
 import { letGoReviewer } from "./cleanup";
 import type { FactoryContext } from "./context";
@@ -327,7 +328,8 @@ async function resumeBuilder(
   try {
     await ctx.sessions.startTurn(builder.id, continuePrompt(item));
   } catch (error) {
-    const passing = isTransientRunnerError(error) || isTurnRunningError(error);
+    const passing =
+      isTransientRunnerError(error) || isTurnRunningError(error) || isTurnLimitError(error);
     ctx.store.updateItem(item.id, (i) =>
       i.stage !== "building" || i.builderSessionId !== builder.id
         ? i

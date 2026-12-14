@@ -349,6 +349,18 @@ export const Settings = z.object({
        * a usage limit (a minute after it resets). Off: such a turn fails the session as before.
        */
       autoRetry: z.boolean().default(true),
+      /**
+       * Most turns running at once across every project. The orchestrator and the project
+       * managers stay outside it. `auto` (the default) sizes it from this machine's memory and
+       * processor cores.
+       */
+      maxConcurrentTurns: z.union([z.literal("auto"), z.int().min(1).max(64)]).default("auto"),
+      /**
+       * No turn starts while free memory is below this reserve, in GiB: wait for memory
+       * instead of pushing the machine into swapping. Turns already running are never
+       * stopped. 0 turns the check off.
+       */
+      memoryReserveGb: z.number().min(0).max(1024).default(2),
     })
     .prefault({}),
   /** The token saver note in agent system prompts (#602); see `TokenSaverSettings`. */

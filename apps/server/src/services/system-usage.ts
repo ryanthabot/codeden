@@ -92,6 +92,21 @@ function run(command: string, args: string[]): Promise<string> {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
+ * Free memory the OS reports, the way the System panel measures it (on macOS the reclaimable
+ * pages `vm_stat` counts, not just Node's free ones). Shared admission reads it too: no turn
+ * starts while it is below the reserve (issue #4).
+ */
+export async function availableMemory(): Promise<number> {
+  if (process.platform === "darwin") {
+    const fromVmStat = await run("vm_stat", [])
+      .then(parseVmStat)
+      .catch(() => null);
+    if (fromVmStat !== null) return fromVmStat;
+  }
+  return os.freemem();
+}
+
+/**
  * Samples the load of this computer for the System panel: CPU from the cores' busy time between
  * two readings, memory from the OS (`vm_stat` on macOS), and NVIDIA cards from `nvidia-smi` when
  * it is installed. Samples are cached briefly and concurrent requests share one.
@@ -117,7 +132,7 @@ export class SystemUsageSampler {
       prev = readCpu(Date.now());
       await sleep(FIRST_READING_GAP_MS);
     }
-    const [gpus, available] = await Promise.all([this.gpus(), this.availableMemory()]);
+    const [gpus, available] = await Promise.all([this.gpus(), availableMemory()]);
     const next = readCpu(Date.now());
     this.lastCpu = next;
     const total = os.totalmem();
@@ -129,16 +144,6 @@ export class SystemUsageSampler {
     };
     this.cached = { usage, at: Date.now() };
     return usage;
-  }
-
-  private async availableMemory(): Promise<number> {
-    if (process.platform === "darwin") {
-      const fromVmStat = await run("vm_stat", [])
-        .then(parseVmStat)
-        .catch(() => null);
-      if (fromVmStat !== null) return fromVmStat;
-    }
-    return os.freemem();
   }
 
   private async gpus(): Promise<GpuUsage[]> {
