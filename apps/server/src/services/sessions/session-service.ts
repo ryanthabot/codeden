@@ -69,7 +69,13 @@ import type { SessionRepo, StoredStartMeta } from "./repo";
 import { planReview } from "./review";
 import { sweepStalledStarts as sweepStarts } from "./start-progress";
 import { startWorkspace } from "./start-workspace";
-import { TurnLimitError, type TurnSlots, type TurnWait, unlimitedTurnSlots } from "./turn-slots";
+import {
+  type TurnAdmission,
+  TurnLimitError,
+  type TurnSlots,
+  type TurnWait,
+  unlimitedTurnSlots,
+} from "./turn-slots";
 
 export interface SessionServiceDeps extends RunnerDeps {
   repo: SessionRepo;
@@ -893,12 +899,23 @@ export class SessionService {
         "Another task is using this checkout. Wait for it to finish or fork it.",
         "workspace_busy",
       );
+    // Marked before the admission awaits, as ever: a second delivery for this session (a send
+    // racing the queue) must see it in flight and not open the same turn twice.
+    this.delivering.add(session.id);
     // The shared turn limit comes after the session's own refusals, before the runner: a full
     // pool keeps the turn queued, never half-started (issue #4).
-    const turn = await this.turns.admit(session);
-    if (!turn.granted) throw new TurnLimitError(turn.wait);
+    let turn: TurnAdmission;
+    try {
+      turn = await this.turns.admit(session);
+    } catch (error) {
+      this.delivering.delete(session.id);
+      throw error;
+    }
+    if (!turn.granted) {
+      this.delivering.delete(session.id);
+      throw new TurnLimitError(turn.wait);
+    }
     this.clearTurnWait(session.id);
-    this.delivering.add(session.id);
     let started = false;
     try {
       // A new message takes over from a check run; the loop's own message comes after its run.
