@@ -36,6 +36,7 @@ import {
 import type { AutomationPort, GithubPort } from "./orchestration/ports";
 import { Checkout } from "./preview/checkout";
 import { FactoryPreviews } from "./preview/preview";
+import { ProjectGroupsService } from "./project-groups/project-groups-service";
 import { ProjectService } from "./projects/project-service";
 import { ProjectRedetector } from "./projects/redetector";
 import { ProviderHistoryService } from "./providers/history";
@@ -196,6 +197,8 @@ export interface AppServices {
   agentConfig: AgentConfigService;
   /** Orchestrator and PM sessions, digests, notices, conflicts (§8). */
   orchestration: OrchestrationService;
+  /** The owner's project groups and the cross-project plans planned from them (control page). */
+  projectGroups: ProjectGroupsService;
   /** GitHub connection, issue/PR sync, PRs and evidence (§9). */
   github: GithubService;
   /** Usage and cost reports, budgets and rate limits (§12.6). */
@@ -348,6 +351,12 @@ export function createServices(opts: ServicesOptions): AppServices {
     sessions,
     artifacts,
     providers: (sessionId) => runners.forSession(sessionId).providers(),
+  });
+  const projectGroups = new ProjectGroupsService({
+    db: opts.db,
+    store: opts.store,
+    projects,
+    sessions,
   });
   const lifecycle = new SessionLifecycle({
     db: opts.db,
@@ -627,6 +636,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     }),
     github,
     orchestration,
+    projectGroups,
     automations,
     userHome,
     questions,

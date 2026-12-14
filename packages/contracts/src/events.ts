@@ -18,6 +18,7 @@ import { Artifact } from "./entities/artifact";
 import { Automation, AutomationRun } from "./entities/automation";
 import { InboxItem } from "./entities/inbox";
 import { Project } from "./entities/project";
+import { CrossProjectPlan, ProjectGroup } from "./entities/project-group";
 import { Session } from "./entities/session";
 import { FACTORY_EVENT_PAYLOADS } from "./factory-api";
 import { GITHUB_EVENT_PAYLOADS } from "./github";
@@ -83,6 +84,12 @@ export const EventEnvelope = z.discriminatedUnion("type", [
    * its new order; each one's `sortOrder` becomes its index. Archived projects keep theirs.
    */
   globalEvent("projects.reordered", z.object({ projectIds: z.array(Id) })),
+  /** A project group was created, renamed or had its members changed (projected into `project_groups`). */
+  globalEvent("projectGroup.saved", z.object({ group: ProjectGroup })),
+  /** A project group was deleted; its projects and cross-project plans stay. */
+  globalEvent("projectGroup.deleted", z.object({ groupId: Id })),
+  /** A cross-project plan started its parts (one session per project). */
+  globalEvent("crossProjectPlan.created", z.object({ plan: CrossProjectPlan })),
   globalEvent("session.created", z.object({ session: Session })),
   /** Any change to a session row, including status transitions. */
   globalEvent("session.updated", z.object({ session: Session })),
