@@ -85,6 +85,15 @@ export function applyDomainEvent(snap: Snapshot, env: EventEnvelope): Snapshot {
     case "projects.reordered":
       next.projects = withOrder(snap.projects, env.payload.projectIds);
       break;
+    case "projectGroup.saved":
+      next.projectGroups = upsert(snap.projectGroups, env.payload.group);
+      break;
+    case "projectGroup.deleted":
+      next.projectGroups = snap.projectGroups.filter((g) => g.id !== env.payload.groupId);
+      break;
+    case "crossProjectPlan.created":
+      next.crossProjectPlans = upsert(snap.crossProjectPlans, env.payload.plan);
+      break;
     case "session.created":
     case "session.updated": {
       const applied = applySession(snap, env.payload.session, env.type === "session.created");

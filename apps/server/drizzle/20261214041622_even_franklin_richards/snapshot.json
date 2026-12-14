@@ -3,7 +3,7 @@
   "dialect": "sqlite",
   "id": "193a5da9-c69b-4888-b04a-b5dd1f83b299",
   "prevIds": [
-    "e60abad7-0718-4078-97fe-296880a0644a"
+    "b9cf03c3-bddd-42df-a44f-26d125564564"
   ],
   "ddl": [
     {
@@ -1337,6 +1337,16 @@
     {
       "table": "projects",
       "name": "agent_ci_env",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "true",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "projects",
+      "name": "block_training_models",
       "type": "integer",
       "notNull": true,
       "autoincrement": false,

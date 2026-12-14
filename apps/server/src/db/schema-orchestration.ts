@@ -39,3 +39,28 @@ export const conflicts = sqliteTable(
   },
   (t) => [index("conflicts_project").on(t.projectId)],
 );
+
+/**
+ * The owner's project groups (control page): a name and its member project ids. Organisation
+ * only; written from `projectGroup.saved` / `projectGroup.deleted`.
+ */
+export const projectGroups = sqliteTable("project_groups", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  projectIds: json<string[]>("project_ids").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+/** Cross-project plans planned from a group, with their parts; written from `crossProjectPlan.created`. */
+export const crossProjectPlans = sqliteTable(
+  "cross_project_plans",
+  {
+    id: text("id").primaryKey(),
+    groupId: text("group_id").notNull(),
+    // The plan is validated on the way out (`rowToCrossProjectPlan`), like every contract row.
+    plan: json<unknown>("plan").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [index("cross_project_plans_group").on(t.groupId, t.createdAt)],
+);

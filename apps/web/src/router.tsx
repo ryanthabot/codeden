@@ -43,6 +43,7 @@ const FactoryViewPage = lazyRouteComponent(
   () => import("@/routes/factory-view"),
   "FactoryViewPage",
 );
+const GroupPage = lazyRouteComponent(() => import("@/routes/group"), "GroupPage");
 const HomePage = lazyRouteComponent(() => import("@/routes/home"), "HomePage");
 const InboxPage = lazyRouteComponent(() => import("@/routes/inbox"), "InboxPage");
 const MemoryPage = lazyRouteComponent(() => import("@/routes/memory"), "MemoryPage");
@@ -338,6 +339,16 @@ const agentsRoute = createRoute({
   }),
 });
 
+/** One group of projects (control page): every member's state and its cross-project plans. */
+const groupRoute = createRoute({
+  getParentRoute: () => shell,
+  path: "/groups/$groupId",
+  component: withPage(GroupPage, function Group() {
+    const { groupId } = groupRoute.useParams();
+    return <GroupPage key={groupId} groupId={groupId} />;
+  }),
+});
+
 const inboxRoute = createRoute({
   getParentRoute: () => shell,
   path: "/inbox",
@@ -364,6 +375,7 @@ const reportsRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   shell.addChildren([
     createRoute({ getParentRoute: () => shell, path: "/", component: HomePage }),
+    groupRoute,
     inboxRoute,
     reportsRoute,
     searchRoute,

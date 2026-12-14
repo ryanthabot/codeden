@@ -3,6 +3,7 @@ import { ErrorInfo, Id, Timestamp } from "./common";
 import { Automation } from "./entities/automation";
 import { InboxItem } from "./entities/inbox";
 import { Project } from "./entities/project";
+import { CrossProjectPlan, ProjectGroup } from "./entities/project-group";
 import { ItemRecord, Session, Thread, Turn } from "./entities/session";
 import { RawEventEnvelope } from "./events";
 import { RoleSessionsRef } from "./orchestration";
@@ -59,6 +60,10 @@ export const Snapshot = z.object({
   archivedSessionCounts: z.record(Id, z.int().nonnegative()).default({}),
   inbox: z.array(InboxItem),
   automations: z.array(Automation),
+  /** The owner's project groups (their organisation only; see `ProjectGroup`). */
+  projectGroups: z.array(ProjectGroup).default([]),
+  /** Cross-project plans planned from groups, newest last; their parts follow their sessions. */
+  crossProjectPlans: z.array(CrossProjectPlan).default([]),
   /** Upcoming scheduled runs across projects (§8.4 Now / Next). */
   scheduled: z.array(ScheduledRun).default([]),
   /** The orchestrator and PM sessions (§8.1), also present in `sessions`. */

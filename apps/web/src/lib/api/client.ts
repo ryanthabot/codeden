@@ -9,8 +9,10 @@ import type {
   CliUpdateStatus,
   CompactSessionResponse,
   ConflictRecord,
+  CreateProjectGroupRequest,
   CreateProjectRequest,
   CreateProjectResponse,
+  CrossProjectPlan,
   DiffResult,
   DiffScope,
   DisconnectGithubResponse,
@@ -30,8 +32,10 @@ import type {
   InboxItem,
   LoginCommandResponse,
   LoginToolId,
+  PlanCrossProjectRequest,
   Project,
   ProjectChecksResponse,
+  ProjectGroup,
   ProjectModelsResponse,
   ProviderHistoryResponse,
   RefreshModelsResponse,
@@ -66,6 +70,7 @@ import type {
   TranscriptMessage,
   TranscriptSearchResponse,
   UiServerMessage,
+  UpdateProjectGroupRequest,
   UpdateProjectRequest,
   UpdateSessionRequest,
   UpdateStatus,
@@ -271,6 +276,18 @@ export interface CodeDenClient {
    * while a session of the project is working or about to (`ACTIVE_SESSION_STATUSES`).
    */
   archiveProject(projectId: string): Promise<void>;
+  /** Create a group of projects (organisation only; see `ProjectGroup`). */
+  createProjectGroup(input: CreateProjectGroupRequest): Promise<ProjectGroup>;
+  /** Rename a group or change its members; nothing in the projects changes. */
+  updateProjectGroup(groupId: string, patch: UpdateProjectGroupRequest): Promise<ProjectGroup>;
+  /** Delete the group only: its projects, their work and its plans stay. */
+  deleteProjectGroup(groupId: string): Promise<void>;
+  /**
+   * Plan one change across a group: the brief starts one agent session per active project and
+   * the plan keeps a part for each, followed by its session (Send once tracking, #24, can
+   * replace this when it lands).
+   */
+  planCrossProject(groupId: string, input: PlanCrossProjectRequest): Promise<CrossProjectPlan>;
   readonly automations: AutomationsApi;
   /** Autonomy modes, the vision, the factory panel and kill switches (§10.1, experimental). */
   readonly factory: FactoryApi;

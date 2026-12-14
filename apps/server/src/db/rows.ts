@@ -2,10 +2,12 @@ import {
   Artifact,
   Automation,
   type AutomationRun,
+  CrossProjectPlan,
   InboxItem,
   type ItemRecord,
   inboxAttempts,
   Project,
+  ProjectGroup,
   Session,
   type Thread,
   type Turn,
@@ -15,8 +17,10 @@ import type {
   artifacts,
   automationRuns,
   automations,
+  crossProjectPlans,
   inboxItems,
   items,
+  projectGroups,
   projects,
   sessions,
   threads,
@@ -157,4 +161,16 @@ export function rowToItemRecord(r: typeof items.$inferSelect): ItemRecord {
 
 export function rowToArtifact(r: typeof artifacts.$inferSelect): Artifact {
   return Artifact.parse(r);
+}
+
+export function projectGroupToRow(g: ProjectGroup): typeof projectGroups.$inferSelect {
+  return g;
+}
+
+export function rowToProjectGroup(r: typeof projectGroups.$inferSelect): ProjectGroup {
+  return ProjectGroup.parse(r);
+}
+
+export function rowToCrossProjectPlan(r: typeof crossProjectPlans.$inferSelect): CrossProjectPlan {
+  return CrossProjectPlan.parse(r.plan);
 }
