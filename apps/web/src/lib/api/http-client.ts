@@ -4,6 +4,7 @@ import {
   ClaudeSdkStatus,
   CliUpdateStatus,
   CompactSessionResponse,
+  ControlSummary,
   CreateProjectResponse,
   DiffResult,
   DisconnectGithubResponse,
@@ -209,6 +210,7 @@ export function createHttpClient(origin: string, opts: HttpClientOptions = {}): 
     },
     automations: httpAutomationsApi(http),
     factory: httpFactoryApi(http),
+    controlSummary: () => get("/control/summary", (v) => ControlSummary.parse(v)),
 
     updateSettings: (patch) => call("PATCH", "/settings", patch, (v) => Settings.parse(v)),
     secrets: httpSecretsApi(http),
