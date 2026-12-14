@@ -76,7 +76,11 @@ interface LimitHit {
   error: AgentEventOf<"turn.failed">["error"];
   /** A Stop, an archive or a new message took the turn over while the switch decided. */
   cancelled?: boolean;
+  reason: "usage_limit" | "provider_unavailable";
 }
+
+/** How long a model that just failed as unavailable is skipped for (it may come back). */
+export const UNAVAILABLE_SKIP_MS = 5 * 60_000;
 
 const EMPTY_META = {
   workspaceMode: "repo_root" as const,
@@ -163,12 +167,14 @@ export class RoleLimitSwitch {
         const session = this.deps.repo.find(e.sessionId)?.session;
         if (!session || session.archivedAt) continue;
         if (session.rootThreadId && session.rootThreadId !== event.threadId) continue;
-        if (event.error.kind !== "usage_limit") continue;
+        const kind = event.error.kind;
+        if (kind !== "usage_limit" && kind !== "provider_unavailable") continue;
         if (!this.deps.settings.get().providers.autoSwitchOnLimit) continue;
         this.hits.set(session.id, {
           retryAt: event.error.retryAt ?? null,
           at: { threadId: event.threadId, turnId: event.turnId },
           error: event.error,
+          reason: kind,
         });
         // Held before any await: the automatic retry must not send its continuation while this
         // switch is still deciding (a reset already past makes its timer due at once).
@@ -307,7 +313,13 @@ export class RoleLimitSwitch {
     const now = this.deps.now?.() ?? Date.now();
     const current: ModelTarget = { provider: session.provider, model: session.model };
     const earlier = found.startMeta?.fallback ?? null;
-    const fallback = afterLimit(earlier, current, hit.retryAt, now);
+    const unavailable = hit.reason === "provider_unavailable";
+    const fallback = afterLimit(
+      earlier,
+      current,
+      unavailable ? new Date(now + UNAVAILABLE_SKIP_MS).toISOString() : hit.retryAt,
+      now,
+    );
     this.noticeRemoved(session, hit.at);
     const providers = this.deps.runner.providers();
     const role = session.role !== "agent";
@@ -348,7 +360,7 @@ export class RoleLimitSwitch {
         fallback,
       }));
       const data: ProviderSwitchData = {
-        reason: "usage_limit",
+        reason: unavailable ? "provider_unavailable" : "usage_limit",
         from: current.provider,
         fromModel: current.model,
         to: next.provider,
@@ -384,16 +396,22 @@ export class RoleLimitSwitch {
 
   /**
    * No model or provider can take over: tell the role when the earliest limit resets and try
-   * its message again then. Without a known reset, nothing is retried (it would loop).
+   * its message again then. Without a known reset, nothing is retried (it would loop). An
+   * unavailable endpoint has no reset to wait for: it is reported and the role stops there.
    */
   private allLimited(
     session: Session,
     current: ModelTarget,
     fallback: ReturnType<typeof afterLimit>,
-    hit: { retryAt: string | null; at: TurnRef },
+    hit: {
+      retryAt: string | null;
+      at: TurnRef;
+      reason: "usage_limit" | "provider_unavailable";
+    },
   ): void {
     const now = this.deps.now?.() ?? Date.now();
-    const at = earliestLimit(fallback.limited, now);
+    const unavailable = hit.reason === "provider_unavailable";
+    const at = unavailable ? null : earliestLimit(fallback.limited, now);
     const data: ProviderSwitchData = {
       reason: "no_fallback",
       from: current.provider,
@@ -401,6 +419,7 @@ export class RoleLimitSwitch {
       to: null,
       toModel: null,
       retryAt: at ?? hit.retryAt,
+      ...(unavailable ? { cause: "provider_unavailable" as const } : {}),
     };
     this.notice(session.id, hit.at, data, this.text(data));
     const first = this.lastSent.get(session.id);
@@ -535,7 +554,7 @@ export class RoleLimitSwitch {
     if (sameTarget(from, to)) return;
     const hit = this.hits.get(from.id);
     const data: ProviderSwitchData = {
-      reason: why === "limit" ? "usage_limit" : "limit_reset",
+      reason: why === "limit" ? (hit?.reason ?? "usage_limit") : "limit_reset",
       from: from.provider,
       fromModel: from.model,
       to: to.provider,

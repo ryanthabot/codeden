@@ -49,6 +49,8 @@ export type ProviderId = z.infer<typeof ProviderId>;
  * - `transient`: overloaded or failing API, a dropped connection, the agent CLI exiting; trying
  *   again shortly may work.
  * - `usage_limit`: the account's usage limit is reached; it works again at `retryAt`.
+ * - `provider_unavailable`: the provider's endpoint is unavailable (an upstream request
+ *   failed); retrying the same model rarely helps, another model or provider may work.
  * - `context_full`: the conversation no longer fits the model's context window.
  * - `auth`: the provider's login or credentials need the user.
  * - `setup`: the provider's CLI can't run sessions as installed: it is older than the oldest
@@ -58,6 +60,7 @@ export type ProviderId = z.infer<typeof ProviderId>;
 export const ErrorKind = z.enum([
   "transient",
   "usage_limit",
+  "provider_unavailable",
   "context_full",
   "auth",
   "setup",

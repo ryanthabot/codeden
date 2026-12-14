@@ -208,9 +208,13 @@ export function switchText(
   switch (data.reason) {
     case "usage_limit":
       return `Switched from ${names.from} to ${names.to}: ${names.from} hit its usage limit${until}.`;
+    case "provider_unavailable":
+      return `Switched from ${names.from} to ${names.to}: ${names.from}'s endpoint is unavailable.`;
     case "limit_reset":
       return `Switched back from ${names.from} to ${names.to}: ${names.home ?? names.to}'s usage limit has reset.`;
     case "no_fallback":
+      if (data.cause === "provider_unavailable")
+        return `${names.from}'s endpoint is unavailable and no other model or provider is ready to take over, so nothing was switched. Send your message again once it is back, or choose another model in Settings → Providers.`;
       return `${names.from} hit its usage limit${until} and no other model or provider is ready to take over, so nothing was switched.${data.retryAt ? " Your message is queued and will be tried again once the limit resets." : ""} Sign in to another provider (Settings → Providers), or send your message again once the limit has reset.`;
     case "model_removed":
       return `${names.from} is no longer offered by its provider, so it was skipped.`;

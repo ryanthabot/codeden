@@ -127,6 +127,22 @@ function failed(retryAt: string | null = later(60_000)): RawEventEnvelope {
   } as unknown as RawEventEnvelope;
 }
 
+function failedUnavailable(): RawEventEnvelope {
+  return {
+    type: "agent.turn.failed",
+    sessionId: "s1",
+    payload: {
+      threadId: "t1",
+      turnId: "u2",
+      error: {
+        kind: "provider_unavailable",
+        code: "provider_unavailable",
+        message: "Upstream request failed: Endpoint is unavailable.",
+      },
+    },
+  } as unknown as RawEventEnvelope;
+}
+
 const input: UserInput = { text: "hello", attachments: [], from: "user" };
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
@@ -157,6 +173,42 @@ describe("RoleLimitSwitch", () => {
     await e.switcher.idle();
     expect(e.updates).toEqual([]);
     expect(e.queued).toEqual([]);
+  });
+
+  it("moves to the next model when the endpoint is unavailable, and says which model failed", async () => {
+    const e = env({});
+    e.switcher.sending(session(), input, "user");
+    e.switcher.onEvents([failedUnavailable()]);
+    await e.switcher.idle();
+    expect(e.updates).toEqual([{ id: "s1", req: { model: "b", effort: null } }]);
+    expect(e.queued).toEqual([{ id: "s1", messages: [{ input, from: "user" }] }]);
+    const notice = (
+      e.appended[0] as { payload: { item: { data: Record<string, unknown>; message: string } } }
+    ).payload.item;
+    expect(notice.data).toMatchObject({
+      reason: "provider_unavailable",
+      from: "opencode",
+      fromModel: "a",
+      to: "opencode",
+      toModel: "b",
+    });
+    expect(notice.message).toContain("endpoint is unavailable");
+    expect(notice.message).not.toContain("usage limit");
+  });
+
+  it("reports an unavailable endpoint with no other model instead of retrying it", async () => {
+    const e = env({ providers: [provider("opencode", [{ id: "a" }])], settings: ["a"] });
+    e.switcher.sending(session(), input, "user");
+    e.switcher.onEvents([failedUnavailable()]);
+    await e.switcher.idle();
+    expect(e.updates).toEqual([]);
+    // No reset time to wait for: nothing is retried in a loop.
+    expect(e.timers.size).toBe(0);
+    const notice = (
+      e.appended[0] as { payload: { item: { data: Record<string, unknown>; message: string } } }
+    ).payload.item;
+    expect(notice.data).toMatchObject({ reason: "no_fallback", cause: "provider_unavailable" });
+    expect(notice.message).toContain("no other model or provider");
   });
 
   it("queues the message when every model is limited, and tries again at the reset", async () => {
