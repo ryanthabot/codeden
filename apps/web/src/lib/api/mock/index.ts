@@ -437,6 +437,27 @@ export function createMockClient(opts: MockClientOptions = {}): CodeDenClient {
       world.emitDomain({ type: "inbox.updated", sessionId: null, payload: { item: next } });
       return next;
     },
+    async answerInbox(answers) {
+      const results = [];
+      for (const { id, answer } of answers) {
+        const item = world.snapshot.inbox.find((i) => i.id === id);
+        if (!item?.decision) {
+          results.push({ id, ok: false, error: "Not a factory decision" });
+          continue;
+        }
+        const now = new Date().toISOString();
+        const next = {
+          ...item,
+          resolvedAt: now,
+          updatedAt: now,
+          status: "resolved" as const,
+          resolution: { answer, by: "user" },
+        };
+        world.emitDomain({ type: "inbox.updated", sessionId: null, payload: { item: next } });
+        results.push({ id, ok: true });
+      }
+      return { results, answers: results, items: results };
+    },
     async retryInbox(itemId) {
       const item = world.snapshot.inbox.find((i) => i.id === itemId);
       if (!item) throw new Error("Inbox item not found");

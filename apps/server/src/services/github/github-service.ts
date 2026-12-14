@@ -50,7 +50,7 @@ import {
 import { PrReviewInbox } from "./review-inbox";
 import { GithubStore, type IssueStateFilter } from "./store";
 import { GithubSync } from "./sync";
-import { resolveClosedTriage, syncedIssues, triagedIssues } from "./triage-inbox";
+import { decisionIssues, resolveClosedTriage, syncedIssues, triagedIssues } from "./triage-inbox";
 
 export interface GithubServiceDeps extends RunnerDeps {
   db: Db;
@@ -138,7 +138,10 @@ export class GithubService {
       });
     });
     this.inboxSafely("triage inbox", () =>
-      resolveClosedTriage(this.deps.inbox, triagedIssues(this.deps.inbox, this.data)),
+      resolveClosedTriage(this.deps.inbox, [
+        ...triagedIssues(this.deps.inbox, this.data),
+        ...decisionIssues(this.deps.inbox, this.data),
+      ]),
     );
     if (opts.sync !== false) this.sync.start();
   }

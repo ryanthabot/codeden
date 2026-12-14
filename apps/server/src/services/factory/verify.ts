@@ -185,6 +185,37 @@ export async function advanceVerifying(
   const settled = { nudges: nudgesFor(item.nudges, item.review) };
   // Red CI that fails only what fails on the default branch waits for it (`inherited-ci.ts`).
   const ciInherited = await inheritedCi(ctx, project, item, pr);
+  let ownerComment: {
+    author?: string | null;
+    login?: string | null;
+    createdAt?: string | null;
+    created_at?: string | null;
+    date?: string | null;
+    url?: string | null;
+    link?: string | null;
+    html_url?: string | null;
+    body?: string | null;
+    text?: string | null;
+    firstLine?: string | null;
+  } | null = null;
+  let ownerCommentReadable = true;
+  let ownerHeadCommittedAt: string | null = null;
+  if (ctx.github.ownerComment) {
+    try {
+      const prNumber = item.pr?.number ?? 0;
+      const r = await ctx.github.ownerComment(
+        project.id,
+        item.issue?.number ?? null,
+        prNumber,
+        pr.headSha,
+      );
+      ownerComment = r.comment;
+      ownerCommentReadable = r.readable;
+      ownerHeadCommittedAt = r.headCommittedAt;
+    } catch {
+      ownerCommentReadable = false;
+    }
+  }
   // An unchanged head has already had time for checks to appear. Give checks
   // discovered on resuming verification their full timeout from the restart.
   const headAge = now.getTime() - Date.parse(head.since);
@@ -209,6 +240,9 @@ export async function advanceVerifying(
     ciAbsent: ci.absent,
     ciWait: ci.wait,
     ciInherited,
+    ownerComment,
+    ownerCommentReadable,
+    headCommittedAt: ownerHeadCommittedAt,
     limits: project.factoryLimits,
     tuning: loop.tuning,
     largeChange: item.largeChange ?? null,

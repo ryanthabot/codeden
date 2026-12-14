@@ -20,6 +20,7 @@ export function recordLargeChange(ctx: FactoryContext, item: FactoryItem, reason
       question: `"${item.title}" is bigger than the factory's size limit. Split it, or build and merge it as one change?`,
       decision: "Build and merge it as one change",
       reasoning: reason,
+      options: [],
     },
   );
 }

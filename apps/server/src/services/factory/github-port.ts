@@ -151,6 +151,29 @@ export interface FactoryGithub {
   emptyRollups?(projectId: string, shas: string[]): Promise<Set<string>>;
   /** Screenshots and test output attached to the PR (or its issue) with `attach_evidence`. */
   evidence(projectId: string, prNumber: number, issueNumber: number | null): Promise<PrEvidence>;
+  /** Newest non-CodeDen owner comment on the issue/PR and the head commit's date (optional). */
+  ownerComment?(
+    projectId: string,
+    issueNumber: number | null,
+    prNumber: number,
+    headSha: string | null,
+  ): Promise<{
+    comment: {
+      author?: string | null;
+      login?: string | null;
+      createdAt?: string | null;
+      created_at?: string | null;
+      date?: string | null;
+      url?: string | null;
+      link?: string | null;
+      html_url?: string | null;
+      body?: string | null;
+      text?: string | null;
+      firstLine?: string | null;
+    } | null;
+    headCommittedAt: string | null;
+    readable: boolean;
+  }>;
   merge(
     projectId: string,
     number: number,
@@ -395,6 +418,99 @@ export class GithubFactoryPort implements FactoryGithub {
       if (found.screenshots && found.testOutput) break;
     }
     return found;
+  }
+
+  private readonly headCommitDates = new Map<string, string | null>();
+
+  async ownerComment(
+    projectId: string,
+    issueNumber: number | null,
+    prNumber: number,
+    headSha: string | null,
+  ): Promise<{
+    comment: {
+      author: string | null;
+      createdAt: string | null;
+      url: string | null;
+      body: string;
+    } | null;
+    headCommittedAt: string | null;
+    readable: boolean;
+  }> {
+    const repo = this.github.githubRepo(projectId);
+    let readable = true;
+    const candidates: Array<{
+      login: string | null;
+      created_at: string;
+      html_url: string;
+      body: string;
+    }> = [];
+    for (const number of [issueNumber, prNumber].filter(
+      (n): n is number => typeof n === "number" && n > 0,
+    )) {
+      try {
+        const comments = await this.github.client.run(async (o) =>
+          o.paginate(o.rest.issues.listComments, {
+            owner: repo.owner,
+            repo: repo.repo,
+            issue_number: number,
+            per_page: 100,
+          }),
+        );
+        for (const c of comments) {
+          if (c.author_association !== "OWNER") continue;
+          if ((c.body ?? "").includes("<!-- codeden -->")) continue;
+          candidates.push({
+            login: c.user?.login ?? null,
+            created_at: c.created_at,
+            html_url: c.html_url,
+            body: c.body ?? "",
+          });
+        }
+      } catch {
+        readable = false;
+      }
+    }
+    let comment: {
+      author: string | null;
+      createdAt: string | null;
+      url: string | null;
+      body: string;
+    } | null = null;
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+      const [newest] = candidates;
+      if (!newest) return { comment: null, headCommittedAt: null, readable };
+      comment = {
+        author: newest.login,
+        createdAt: newest.created_at,
+        url: newest.html_url,
+        body: newest.body,
+      };
+    }
+    let headCommittedAt: string | null = null;
+    if (headSha) {
+      if (!this.headCommitDates.has(headSha)) {
+        try {
+          const commit = await this.github.client.run(
+            async (o) =>
+              (
+                await o.rest.git.getCommit({
+                  owner: repo.owner,
+                  repo: repo.repo,
+                  commit_sha: headSha,
+                })
+              ).data,
+          );
+          this.headCommitDates.set(headSha, commit.committer?.date ?? commit.author?.date ?? null);
+        } catch {
+          this.headCommitDates.set(headSha, null);
+          readable = false;
+        }
+      }
+      headCommittedAt = this.headCommitDates.get(headSha) ?? null;
+    }
+    return { comment, headCommittedAt, readable };
   }
 
   async merge(projectId: string, number: number, opts: { sha: string | null; title: string }) {

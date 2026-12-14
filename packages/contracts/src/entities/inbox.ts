@@ -1,6 +1,17 @@
 import { z } from "zod";
 import { GitHubIssueRef, GitHubPrRef, Id, JsonValue, Timestamp } from "../common";
 
+/** A factory decision's structured payload (§10.1): one question, the recommendation and 0-3 answers. */
+export const InboxDecision = z.object({
+  /** The one-sentence question. */
+  question: z.string().min(1),
+  /** What the factory decided (its recommendation). */
+  recommendation: z.string().min(1),
+  /** Up to three short answer labels. */
+  options: z.array(z.string().min(1).max(80)).max(3).default([]),
+});
+export type InboxDecision = z.infer<typeof InboxDecision>;
+
 /** What an inbox item asks of the user (§11.1). */
 export const InboxItemKind = z.enum([
   "question",
@@ -76,6 +87,8 @@ export const InboxItem = z.object({
   issue: GitHubIssueRef.nullable(),
   pr: GitHubPrRef.nullable(),
   automationRunId: Id.nullable(),
+  /** A factory decision's structured payload (`InboxDecision`); absent on every other item. */
+  decision: InboxDecision.nullable().optional(),
   /**
    * How many times it happened; absent means once (`inboxAttempts`). A session has one
    * `run_failed` item: a later failure of the same session (a failed Retry, another crash)

@@ -318,6 +318,7 @@ describe("merge checks (§10.1 step 4)", () => {
     expect(r.outcome).toBe("pass");
     expect(Object.fromEntries(r.checks.map((c) => [c.name, c.state]))).toEqual({
       protected_paths: "pass",
+      owner_comment: "pass",
       size: "pass",
       ci: "pass",
       review: "pass",

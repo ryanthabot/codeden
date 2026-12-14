@@ -111,6 +111,7 @@ export const MergeCheckName = z.enum([
   "ui_evidence",
   "size",
   "protected_paths",
+  "owner_comment",
 ]);
 export type MergeCheckName = z.infer<typeof MergeCheckName>;
 
@@ -750,6 +751,8 @@ export const FactoryDecisionRequest = z.object({
   /** Why, grounded in the vision. */
   reasoning: z.string().min(1).max(4_000),
   needsHuman: z.boolean().default(false),
+  /** Up to three short answer labels the user can pick in place. */
+  options: z.array(z.string().min(1).max(80)).max(3).default([]),
 });
 export type FactoryDecisionRequest = z.infer<typeof FactoryDecisionRequest>;
 

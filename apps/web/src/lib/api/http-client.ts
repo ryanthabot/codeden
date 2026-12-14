@@ -19,6 +19,7 @@ import {
   GitStatusResponse,
   HandoffSessionResponse,
   HideProviderHistoryResponse,
+  InboxAnswersResponse,
   InboxItem,
   LoginCommandResponse,
   Project,
@@ -188,6 +189,8 @@ export function createHttpClient(origin: string, opts: HttpClientOptions = {}): 
         DismissInboxResponse.parse(v),
       ),
     restoreInbox: (ids) => post("/inbox/restore", { ids }, (v) => RestoreInboxResponse.parse(v)),
+    answerInbox: (answers) =>
+      post("/inbox/answers", { answers }, (v) => InboxAnswersResponse.parse(v)),
 
     createProject: (input) => post("/projects", input, (v) => CreateProjectResponse.parse(v)),
     updateProject: (id, patch) =>

@@ -104,7 +104,7 @@ export function rowToSession(r: SessionRow): Session {
 }
 
 export function inboxToRow(i: InboxItem): InboxRow {
-  return { ...i, attempts: inboxAttempts(i) };
+  return { ...i, decision: i.decision ?? null, attempts: inboxAttempts(i) };
 }
 
 export function rowToInbox(r: InboxRow): InboxItem {

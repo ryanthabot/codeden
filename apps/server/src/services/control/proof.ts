@@ -49,6 +49,7 @@ const MERGE_CHECK_LABEL: Record<MergeCheckName, string> = {
   ui_evidence: "Screenshots",
   size: "Size",
   protected_paths: "Protected areas",
+  owner_comment: "Owner comments",
 };
 
 /** The live state of a merged factory item, from what the loop already recorded. */

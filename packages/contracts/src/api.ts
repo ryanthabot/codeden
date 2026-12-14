@@ -537,6 +537,35 @@ export const ResolveInboxRequest = z.object({
 });
 export type ResolveInboxRequest = z.infer<typeof ResolveInboxRequest>;
 
+/** One answer posted to a factory decision item. */
+export const InboxAnswer = z.object({
+  id: Id,
+  answer: z.string().min(1).max(4_000),
+});
+export type InboxAnswer = z.infer<typeof InboxAnswer>;
+
+/** `POST /api/inbox/answers`: answer several factory decision items at once. */
+export const InboxAnswersRequest = z.object({
+  answers: z.array(InboxAnswer).min(1).max(20),
+});
+export type InboxAnswersRequest = z.infer<typeof InboxAnswersRequest>;
+
+/** Per-item result of `POST /api/inbox/answers`. */
+export const InboxAnswerResult = z.object({
+  id: Id,
+  ok: z.boolean(),
+  error: z.string().optional(),
+});
+export type InboxAnswerResult = z.infer<typeof InboxAnswerResult>;
+
+/** Response of `POST /api/inbox/answers`. */
+export const InboxAnswersResponse = z.object({
+  results: z.array(InboxAnswerResult),
+  answers: z.array(InboxAnswerResult).optional(),
+  items: z.array(InboxAnswerResult).optional(),
+});
+export type InboxAnswersResponse = z.infer<typeof InboxAnswersResponse>;
+
 /**
  * `POST /api/inbox/:id/retry`: run a `run_failed` item's session again on its provider. Refused
  * (409 `provider_unavailable`, with what fixes it) while that provider can't run: not

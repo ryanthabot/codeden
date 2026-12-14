@@ -30,6 +30,7 @@ import type {
   HandoffSessionRequest,
   HandoffSessionResponse,
   HideProviderHistoryResponse,
+  InboxAnswersResponse,
   InboxItem,
   LoginCommandResponse,
   LoginToolId,
@@ -225,6 +226,7 @@ export interface CodeDenClient {
 
   // Inbox (§11.1).
   resolveInbox(itemId: string, resolution: InboxResolution): Promise<InboxItem>;
+  answerInbox(answers: { id: string; answer: string }[]): Promise<InboxAnswersResponse>;
   /**
    * Run a failed run's session again on its provider. Rejects with the reason (and fix) when
    * the provider can't run, or with the new error when it fails again (the item then counts

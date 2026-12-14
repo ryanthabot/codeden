@@ -82,6 +82,34 @@ export interface CheckInputs {
   revert?: boolean;
   areas: ProtectedAreas;
   now: string;
+  /** Newest non-CodeDen owner comment on the issue/PR, if any. Null/absent: none or unreadable. */
+  ownerComment?: OwnerCommentInput | null;
+  /** When GitHub couldn't be read for the owner comment; the check stays pending. */
+  ownerCommentReadable?: boolean;
+  /** The PR head commit's commit date (ISO), cached per head. Null/absent: unknown. */
+  headCommittedAt?: string | null;
+  prHeadCommittedAt?: string | null;
+  headCommitDate?: string | null;
+  /** Precomputed: whether the owner comment is newer than the head. */
+  ownerCommentNewer?: boolean;
+  /** Precomputed detail string for the failing check. */
+  ownerCommentDetail?: string;
+}
+
+/** A non-CodeDen owner comment on the issue or PR, as the merge check reads it. */
+export interface OwnerCommentInput {
+  author?: string | null;
+  login?: string | null;
+  user?: { login?: string | null } | null;
+  createdAt?: string | null;
+  created_at?: string | null;
+  date?: string | null;
+  url?: string | null;
+  link?: string | null;
+  html_url?: string | null;
+  body?: string | null;
+  text?: string | null;
+  firstLine?: string | null;
 }
 
 /** Overall result: merge, wait, fix (or fail), or hand to a human. */
@@ -89,6 +117,7 @@ export type ChecksOutcome = "pass" | "pending" | "fail" | "escalate";
 
 const ORDER: MergeCheckName[] = [
   "protected_paths",
+  "owner_comment",
   "size",
   "ci",
   "review",
@@ -152,6 +181,32 @@ export function docsOnly(pr: Pick<FactoryPr, "files" | "renamedFrom" | "changedF
   return all.every(isDocFile);
 }
 
+function ownerCommentAuthor(c: OwnerCommentInput): string {
+  return c.author ?? c.login ?? c.user?.login ?? "an owner";
+}
+function ownerCommentUrl(c: OwnerCommentInput): string | null {
+  return c.url ?? c.link ?? c.html_url ?? null;
+}
+function ownerCommentFirstLine(c: OwnerCommentInput): string {
+  if (c.firstLine) return c.firstLine;
+  const body = c.body ?? c.text ?? "";
+  return (body.split(/\\r?\\n/)[0] ?? "").trim();
+}
+function ownerCommentDetail(
+  c: OwnerCommentInput,
+  commentDate: string | null,
+  _headDate: string | null,
+): string {
+  const author = ownerCommentAuthor(c);
+  const date = commentDate ?? "unknown date";
+  const link = ownerCommentUrl(c);
+  const firstLine = ownerCommentFirstLine(c);
+  const parts = [`Newer owner comment by ${author} on ${date}`];
+  if (link) parts.push(link);
+  if (firstLine) parts.push(firstLine);
+  return parts.join(" — ");
+}
+
 function lowerFirst(text: string): string {
   return text.charAt(0).toLowerCase() + text.slice(1);
 }
@@ -195,6 +250,35 @@ export function evaluateChecks(i: CheckInputs): { checks: MergeCheck[]; outcome:
     const why = always.length ? `. These always need a person: ${list(always, 3)}` : "";
     set("protected_paths", "fail", `Touches protected areas (${parts.join("; ")})${why}`, true);
   } else set("protected_paths", "pass", null);
+
+  // Owner comments that land after the PR's head mean a person weighed in: block the merge
+  // (escalate) so a human looks, instead of merging over them.
+  const ownerComment = i.ownerComment ?? null;
+  const readable = i.ownerCommentReadable !== false;
+  const headDate = i.headCommittedAt ?? i.prHeadCommittedAt ?? i.headCommitDate ?? null;
+  const commentDate = ownerComment
+    ? (ownerComment.createdAt ?? ownerComment.created_at ?? ownerComment.date ?? null)
+    : null;
+  if (!readable) {
+    set("owner_comment", "pending", "Checking for owner comments on the issue and pull request");
+  } else if (!ownerComment) {
+    set("owner_comment", "pass", null);
+  } else if (i.ownerCommentNewer === true) {
+    set(
+      "owner_comment",
+      "fail",
+      i.ownerCommentDetail ?? ownerCommentDetail(ownerComment, commentDate, headDate),
+      true,
+    );
+  } else if (i.ownerCommentNewer === false) {
+    set("owner_comment", "pass", null);
+  } else if (!commentDate || !headDate) {
+    set("owner_comment", "pending", "Checking for owner comments on the issue and pull request");
+  } else if (commentDate > headDate) {
+    set("owner_comment", "fail", ownerCommentDetail(ownerComment, commentDate, headDate), true);
+  } else {
+    set("owner_comment", "pass", null);
+  }
 
   const size = changeSize(i.pr);
   const measured = `${size.lines.toLocaleString("en")} lines in ${size.files} files${size.uncounted ? ` (${size.uncounted} lockfiles or generated files not counted)` : ""}`;

@@ -25,11 +25,21 @@ export function resolveClosedTriage(
   const settled: InboxItem[] = [];
   for (const issue of issues) {
     if (issue.state !== "closed") continue;
-    const item = inbox.find(triageItemId(issue.projectId, issue.number));
-    if (item?.status !== "open") continue;
-    const how = issue.stateReason ? ` as ${issue.stateReason.replace("_", " ")}` : "";
-    const note = `Issue #${issue.number} was closed${how}`;
-    settled.push(inbox.settle(item, { by: "codeden", note }));
+    // Triage decisions.
+    const triage = inbox.find(triageItemId(issue.projectId, issue.number));
+    if (triage?.status === "open") {
+      const how = issue.stateReason ? ` as ${issue.stateReason.replace("_", " ")}` : "";
+      const note = `Issue #${issue.number} was closed${how}`;
+      settled.push(inbox.settle(triage, { by: "codeden", note }));
+    }
+    // Factory decision notes whose issue was closed.
+    for (const item of inbox.list({ projectId: issue.projectId })) {
+      if (item.status !== "open" || !item.decision || !item.issue) continue;
+      if (item.issue.number !== issue.number) continue;
+      settled.push(
+        inbox.settle(item, { by: "codeden", note: `Issue #${issue.number} was closed` }),
+      );
+    }
   }
   return settled;
 }
@@ -45,5 +55,17 @@ export function triagedIssues(
       i.kind === "triage" && i.projectId && i.issue
         ? (data.issue(i.projectId, i.issue.number) ?? [])
         : [],
+    );
+}
+
+/** The synced issues of open factory decision notes (to resolve those already closed). */
+export function decisionIssues(
+  inbox: InboxService,
+  data: Pick<GithubStore, "issue">,
+): GithubIssue[] {
+  return inbox
+    .list()
+    .flatMap((i) =>
+      i.decision && i.projectId && i.issue ? (data.issue(i.projectId, i.issue.number) ?? []) : [],
     );
 }
