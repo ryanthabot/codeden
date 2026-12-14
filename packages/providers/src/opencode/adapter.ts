@@ -76,6 +76,11 @@ export interface OpenCodeAdapterOptions {
   catalog?: CatalogPolling;
   /** How long the utility model's shared server is kept after its last job (tests shorten it). */
   utilityIdleMs?: number;
+  /**
+   * How long a session's server is kept after its last turn before it closes and the next
+   * message reopens it (tests shorten it); `0` keeps servers for the session's whole life.
+   */
+  idleTimeoutMs?: number;
 }
 
 /** OpenCode through a private `opencode serve` per session, over its v2 HTTP API (§7.2). */
@@ -171,6 +176,9 @@ export class OpenCodeAdapter implements ProviderAdapter {
     const listFor = () => this.projectLists.cached(opts.projectDir) ?? this.catalog.list();
     const session = new OpenCodeSession(opts, {
       executable,
+      ...(this.options.idleTimeoutMs !== undefined
+        ? { idleTimeoutMs: this.options.idleTimeoutMs }
+        : {}),
       ...(this.options.noGuardPlugin ? {} : { pluginDir: guardPluginDir() }),
       modelEfforts: (model) => modelEfforts(listFor(), model),
       contextWindow: (model) => {
