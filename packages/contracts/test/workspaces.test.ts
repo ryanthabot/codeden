@@ -70,6 +70,8 @@ describe("workspace lifecycle", () => {
       waiting: {
         retryAt: "2026-12-13T12:00:00Z",
         reason: "Sign in",
+        code: "turn",
+        position: 2,
         login: { name: "codeden-task", command: "codex login --device-auth" },
       },
       releasing: true,
