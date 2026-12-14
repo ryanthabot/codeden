@@ -80,6 +80,7 @@ import type {
   WorkspaceResult,
 } from "@codeden/contracts";
 import type { AutomationsApi } from "./automations-api";
+import type { ControlApi } from "./control-api";
 import type { FactoryApi } from "./factory-api";
 import type {
   AgentConfigApi,
@@ -297,6 +298,8 @@ export interface CodeDenClient {
    * stuck and why, and what needs an answer. Computed when read; nothing is stored.
    */
   controlSummary(): Promise<ControlSummary>;
+  /** The owner's model scores across projects (#20). */
+  readonly control: ControlApi;
 
   // Settings.
   updateSettings(patch: SettingsPatch): Promise<Settings>;

@@ -16,6 +16,7 @@ export * from "./checks";
 export * from "./common";
 export * from "./content-security";
 export * from "./control-api";
+export * from "./control-model-scores";
 export * from "./desktop";
 export * from "./entities/artifact";
 export * from "./entities/automation";

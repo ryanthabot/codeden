@@ -56,6 +56,7 @@ import {
 } from "@codeden/contracts";
 import { httpAutomationsApi } from "./automations-api";
 import type { CodeDenClient, SendMode } from "./client";
+import { httpControlApi } from "./control-api";
 import { httpFactoryApi } from "./factory-api";
 import { createFetcher } from "./http";
 import {
@@ -227,6 +228,7 @@ export function createHttpClient(origin: string, opts: HttpClientOptions = {}): 
     automations: httpAutomationsApi(http),
     factory: httpFactoryApi(http),
     controlSummary: () => get("/control/summary", (v) => ControlSummary.parse(v)),
+    control: httpControlApi(http),
 
     updateSettings: (patch) => call("PATCH", "/settings", patch, (v) => Settings.parse(v)),
     secrets: httpSecretsApi(http),

@@ -1,4 +1,6 @@
 import {
+  type ControlModelScore,
+  type ControlModelScores,
   type ControlNeedsAnswer,
   type ControlProject,
   type ControlProof,
@@ -7,6 +9,7 @@ import {
   type ControlWentLive,
   type FactoryWorkItem,
   inboxWaitsOnYou,
+  type ScorecardDays,
 } from "@codeden/contracts";
 import type { FactoryApi } from "../factory-api";
 import type { MockWorld } from "./world";
@@ -170,4 +173,106 @@ export async function mockControlSummary(
     }
   });
   return ControlSummary.parse({ day, generatedAt: now.toISOString(), projects: entries });
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** A month's worth of work; shorter windows scale it down. */
+const builders: ControlModelScore[] = [
+  {
+    provider: "claude",
+    model: "claude-opus-4-5",
+    finished: 12,
+    accepted: 10,
+    sentBack: 5,
+    failed: 2,
+    firstPass: 7,
+    reverted: 1,
+  },
+  {
+    provider: "codex",
+    model: "gpt-5.2-codex",
+    finished: 9,
+    accepted: 7,
+    sentBack: 6,
+    failed: 2,
+    firstPass: 3,
+    reverted: 0,
+  },
+  {
+    provider: "claude",
+    model: "claude-sonnet-4-5",
+    finished: 6,
+    accepted: 6,
+    sentBack: 1,
+    failed: 0,
+    firstPass: 5,
+    reverted: 0,
+  },
+  {
+    provider: "gemini",
+    model: "gemini-3-pro",
+    finished: 2,
+    accepted: 1,
+    sentBack: 2,
+    failed: 1,
+    firstPass: 0,
+    reverted: 0,
+  },
+];
+
+const reviewers: ControlModelScore[] = [
+  {
+    provider: "codex",
+    model: "gpt-5.2-codex",
+    finished: 15,
+    accepted: 13,
+    sentBack: 6,
+    failed: 2,
+    firstPass: 9,
+    reverted: 1,
+  },
+  {
+    provider: "claude",
+    model: "claude-opus-4-5",
+    finished: 12,
+    accepted: 10,
+    sentBack: 4,
+    failed: 2,
+    firstPass: 7,
+    reverted: 0,
+  },
+];
+
+const scale = (row: ControlModelScore, days: ScorecardDays): ControlModelScore => {
+  const f = days / 30;
+  const n = (v: number) => Math.round(v * f);
+  return {
+    ...row,
+    finished: n(row.finished),
+    accepted: n(row.accepted),
+    sentBack: n(row.sentBack),
+    failed: n(row.failed),
+    firstPass: n(row.firstPass),
+    reverted: n(row.reverted),
+  };
+};
+
+/** The mock control page's model scores (#20): plausible cross-project work per window. */
+export function mockControlApi(_world: MockWorld) {
+  return {
+    modelScores: (days: ScorecardDays): Promise<ControlModelScores> => {
+      // Like the server: no row without finished work (no data, not zero failures).
+      const b = builders.map((r) => scale(r, days)).filter((r) => r.finished > 0);
+      const r = reviewers.map((row) => scale(row, days)).filter((row) => row.finished > 0);
+      return Promise.resolve({
+        days,
+        since: new Date(Date.now() - days * DAY_MS).toISOString(),
+        projects: 3,
+        finished: b.reduce((sum, row) => sum + row.finished, 0),
+        builders: b,
+        reviewers: r,
+      });
+    },
+  };
 }

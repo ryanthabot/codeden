@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ClaudeSdkStatus,
+  ControlModelScores,
   ControlSummary,
   FsListResponse,
   InboxCounts,
@@ -90,6 +91,19 @@ describe("api routes", () => {
     expect(summary.day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     // Nothing has happened yet: the page shows its explicit empty state.
     expect(summary.projects).toEqual([]);
+  });
+
+  it("serves the control model scores, empty on a fresh server", async () => {
+    const empty = ControlModelScores.parse((await call("GET", "/control/model-scores")).json());
+    expect(empty).toMatchObject({
+      days: 30,
+      finished: 0,
+      projects: 0,
+      builders: [],
+      reviewers: [],
+    });
+    expect((await call("GET", "/control/model-scores?days=7")).json()).toMatchObject({ days: 7 });
+    expect((await call("GET", "/control/model-scores?days=14")).status).toBe(400);
   });
 
   it("keeps a start waiting in the queue when no runner is available", async () => {

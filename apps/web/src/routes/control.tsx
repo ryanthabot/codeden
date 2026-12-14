@@ -1,12 +1,15 @@
 import type {
+  ControlModelScore,
   ControlNeedsAnswer,
   ControlProject,
   ControlStuck,
   ControlWentLive,
+  ScorecardDays,
 } from "@codeden/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
+  BarChart3,
   CircleCheck,
   CircleX,
   Inbox,
@@ -15,13 +18,27 @@ import {
   Rocket,
   TriangleAlert,
 } from "lucide-react";
-import type { ReactNode } from "react";
-import { EmptyState, SectionLabel } from "@/components/common/bits";
+import { type ReactNode, useState } from "react";
+import { Segmented } from "@/components/automations/form-bits";
+import { EmptyState, ProviderMark, SectionLabel } from "@/components/common/bits";
+import { isHidden } from "@/components/composer/model-picker/hidden";
+import { useHiddenModels } from "@/components/composer/model-picker/use-model-settings";
 import { LiveBadge, ProofLine } from "@/components/control/proof-row";
+import type { ProviderNames } from "@/components/factory/scorecard";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { PROVIDER_NAMES, percent } from "@/components/usage/format";
 import { useClient } from "@/lib/api";
-import { controlKeys } from "@/lib/control";
+import { controlKeys, useControlModelScores } from "@/lib/control";
+import { useSnapshotData } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "./page-header";
 
@@ -288,6 +305,11 @@ export function ControlPage() {
   });
   const data = summary.data;
   const count = data?.projects.length ?? 0;
+  const [days, setDays] = useState<ScorecardDays>(30);
+  const scores = useControlModelScores(days);
+  const providers = useSnapshotData((s) => s.runner.providers, []);
+  const names: ProviderNames = (id) =>
+    providers.find((p) => p.id === id)?.displayName ?? PROVIDER_NAMES[id] ?? id;
   return (
     <>
       <PageHeader
@@ -309,7 +331,10 @@ export function ControlPage() {
         }
       />
       <div className="min-h-0 flex-1 overflow-y-auto scroll-thin">
-        <div className="mx-auto w-full max-w-6xl px-4 py-4 sm:px-6" data-testid="control-page">
+        <div
+          className="mx-auto w-full max-w-6xl space-y-6 px-4 py-4 sm:px-6"
+          data-testid="control-page"
+        >
           {/* The project grid is grid-cols-1, not a bare single column: a long nowrap row
               must shrink and truncate on a phone instead of widening past the screen. */}
           {!data ? (
@@ -331,8 +356,268 @@ export function ControlPage() {
               ))}
             </div>
           )}
+          <ModelScores days={days} onDays={setDays} scores={scores} names={names} />
         </div>
       </div>
     </>
   );
+}
+
+const WINDOWS: Array<{ id: `${ScorecardDays}`; label: string }> = [
+  { id: "7", label: "7 days" },
+  { id: "30", label: "30 days" },
+  { id: "90", label: "90 days" },
+];
+
+/** Under this many finished items a row is labelled: one run is not a verdict. */
+const SMALL_SAMPLE = 5;
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * Model scores (#20): accepted, sent back and failed factory work per provider and model across
+ * every project, builders and reviewers apart, so a weak model can be dropped from the choices
+ * new work uses. The factory scorecards aggregated, not a second tracking pipeline.
+ */
+function ModelScores({
+  days,
+  onDays,
+  scores,
+  names,
+}: {
+  days: ScorecardDays;
+  onDays: (days: ScorecardDays) => void;
+  scores: ReturnType<typeof useControlModelScores>;
+  names: ProviderNames;
+}) {
+  const data = scores.data;
+  const empty = !!data && data.builders.length === 0 && data.reviewers.length === 0;
+  return (
+    <section className="space-y-2" data-testid="control-model-scores">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="flex items-center gap-1 text-sm font-medium">
+          <BarChart3 className="size-3.5 text-muted-foreground" aria-hidden />
+          Model scores
+        </h2>
+        <span className="text-2xs text-muted-foreground">
+          Accepted, sent back and failed per provider and model, across every project.
+        </span>
+        <div className="ml-auto flex items-center gap-1.5">
+          <Segmented
+            label="Window"
+            value={`${days}` as const}
+            options={WINDOWS}
+            onChange={(v) => onDays(Number(v) as ScorecardDays)}
+          />
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground"
+            aria-label="Refresh the model scores"
+            title="Refresh"
+            onClick={() => void scores.refetch()}
+            disabled={scores.isFetching}
+          >
+            <RefreshCw className={scores.isFetching ? "animate-spin" : undefined} />
+          </Button>
+        </div>
+      </div>
+      {scores.isError ? (
+        <p className="rounded-xl border border-border bg-card px-3 py-6 text-center text-xs text-status-failed">
+          Couldn't load the model scores: {scores.error.message}
+        </p>
+      ) : !data || data.days !== days ? (
+        <Skeleton className="h-48 w-full rounded-xl" />
+      ) : empty ? (
+        <p className="rounded-xl border border-border bg-card px-3 py-6 text-center text-xs text-muted-foreground">
+          No data in this window: no finished factory work in the last {days} days. A model appears
+          only once its work has finished: no row means no data, not zero failures.
+        </p>
+      ) : (
+        <>
+          <Scores title="Builders" hint="Who wrote the work." rows={data.builders} names={names} />
+          <Scores
+            title="Reviewers"
+            hint="Who reviewed it. Work without an agent review names no model."
+            rows={data.reviewers}
+            names={names}
+          />
+          <p className="px-1 text-3xs leading-relaxed text-muted-foreground/80">
+            Counted from the factory's finished work in the window. <b>Accepted</b> merged
+            (including merges reverted since). <b>Sent back</b> counts revise rounds: a review asked
+            for changes, or a check failed. <b>Failed</b> is work that failed on its own, without a
+            merge. Each item counts for the builder and reviewer of its last attempt; infrastructure
+            failures, rejected work and the factory's own reverts don't count. Dropping a model
+            hides it from the pickers new work chooses from (Settings → Providers); work already on
+            it keeps running.
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
+function Scores({
+  title,
+  hint,
+  rows,
+  names,
+}: {
+  title: string;
+  hint: string;
+  rows: ControlModelScore[];
+  names: ProviderNames;
+}) {
+  return (
+    <section className="rounded-xl border border-border bg-card" data-testid="control-scores">
+      <header className="flex flex-wrap items-baseline gap-x-2 border-b border-border px-3 py-2">
+        <h3 className="text-xs font-medium">{title}</h3>
+        <span className="text-2xs text-muted-foreground">{hint}</span>
+      </header>
+      {rows.length === 0 ? (
+        <p className="px-3 py-6 text-center text-xs text-muted-foreground">
+          No data in this window.
+        </p>
+      ) : (
+        <Table className="text-xs">
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead className="h-8 text-2xs">Model</TableHead>
+              <TableHead className="h-8 text-right text-2xs" title="Work that merged or failed">
+                Finished
+              </TableHead>
+              <TableHead
+                className="h-8 text-right text-2xs"
+                title="Merged, and the share of the finished work"
+              >
+                Accepted
+              </TableHead>
+              <TableHead
+                className="h-8 text-right text-2xs"
+                title="Revise rounds: a review asked for changes, or a check failed"
+              >
+                Sent back
+              </TableHead>
+              <TableHead className="h-8 text-right text-2xs" title="Failed from its own work">
+                Failed
+              </TableHead>
+              <TableHead
+                className="h-8 text-right text-2xs"
+                title="Accepted merges reverted because CI on the default branch failed after them"
+              >
+                Reverted
+              </TableHead>
+              <TableHead
+                className="h-8 text-right text-2xs"
+                title="Merges that needed no revise round and weren't reverted"
+              >
+                First pass
+              </TableHead>
+              <TableHead className="h-8 text-right text-2xs">Choices</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((r) => (
+              <TableRow key={`${r.provider}:${r.model ?? ""}`} data-testid="control-score-row">
+                <TableCell className="max-w-72 py-1.5">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <ProviderMark provider={r.provider} className="size-3.5 text-[8px]" />
+                    <span className="font-medium">{names(r.provider)}</span>
+                    <span className="truncate font-mono text-2xs text-muted-foreground">
+                      {r.model ?? "default model"}
+                    </span>
+                  </span>
+                </TableCell>
+                <Num>
+                  {r.finished}
+                  {r.finished < SMALL_SAMPLE && (
+                    <span
+                      className="ml-1 rounded-full bg-status-waiting/10 px-1.5 text-3xs text-status-waiting"
+                      title={`${plural(r.finished, "finished item")}: too few to judge this model`}
+                    >
+                      small sample
+                    </span>
+                  )}
+                </Num>
+                <Num>
+                  {r.accepted}{" "}
+                  <Muted>{percent(r.finished > 0 ? r.accepted / r.finished : null)}</Muted>
+                </Num>
+                <Num
+                  title={`${plural(r.sentBack, "revise round")} over ${plural(r.finished, "finished item")}`}
+                >
+                  {r.sentBack}
+                  <Muted> {(r.finished > 0 ? r.sentBack / r.finished : 0).toFixed(1)}/item</Muted>
+                </Num>
+                <Num className={cn(r.failed > 0 && "text-status-failed")}>{r.failed}</Num>
+                <Num className={cn(r.reverted > 0 && "text-status-failed")}>{r.reverted}</Num>
+                <Num title={`${r.firstPass} of ${r.accepted} merges`}>
+                  {percent(r.accepted > 0 ? r.firstPass / r.accepted : null)}
+                </Num>
+                <TableCell className="py-1.5 text-right">
+                  <Drop score={r} />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Drop a model from the choices new work uses: the existing picker-hide setting
+ * (`settings.models.hidden`), with its undo. A model the provider chose by default has no id
+ * to hide.
+ */
+function Drop({ score }: { score: ControlModelScore }) {
+  const { hidden, toggle } = useHiddenModels();
+  const model = score.model;
+  if (model === null) {
+    return (
+      <span
+        className="text-3xs text-muted-foreground"
+        title="The provider's default model has no id to hide: choose a model in Settings → Providers instead."
+      >
+        Default
+      </span>
+    );
+  }
+  if (isHidden(hidden, score.provider, model)) {
+    return (
+      <span
+        className="text-3xs text-muted-foreground"
+        title="Hidden from the pickers: new work no longer offers it. Restore it in Settings → Providers."
+      >
+        Dropped
+      </span>
+    );
+  }
+  return (
+    <Button
+      variant="ghost"
+      size="xs"
+      className="text-muted-foreground"
+      title="Hide it from the pickers new work chooses from"
+      onClick={() => toggle(score.provider, model)}
+    >
+      Drop
+    </Button>
+  );
+}
+
+function Num(props: { children: ReactNode; className?: string; title?: string }) {
+  return (
+    <TableCell
+      className={cn("py-1.5 text-right whitespace-nowrap tabular-nums", props.className)}
+      title={props.title}
+    >
+      {props.children}
+    </TableCell>
+  );
+}
+
+function Muted({ children }: { children: ReactNode }) {
+  return <span className="text-2xs text-muted-foreground">{children}</span>;
 }
