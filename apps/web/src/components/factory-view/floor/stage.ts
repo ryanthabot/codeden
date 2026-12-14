@@ -6,17 +6,19 @@ import { PREVIEW_KEY } from "./display";
 import type { FigureStatus } from "./figure-look";
 import type { FigureFrame } from "./frames";
 import { bindInput } from "./input";
+import { FramePacer } from "./pacing";
 import { BAY_CRATE } from "./props";
 import { pickBox, pickFigure, rayAt, type ScreenPoint, screenAnchor } from "./screen";
 import { FloorWorld, type WorldContent } from "./world";
 
 /**
  * Floor mode's stage (#420, #476): one WebGL renderer for the world (the Workshop, the Lookout,
- * the crew), its camera and input. It draws continuously only while something animates: at
- * most 30 frames a second for the crew's idle loops, every display frame while the camera moves,
- * and on demand once nothing does (reduced motion, a stopped factory). Never while the tab is
- * hidden or the canvas is off screen. The pixel ratio is capped at 2. Throws when WebGL can't
- * start; calls `onLost` when the context is lost and doesn't come back.
+ * the crew), its camera and input. It draws continuously only while something animates: the
+ * crew's idle loops at a rate paced by what a frame costs (`pacing.ts`, at most 30 a second),
+ * every display frame while the camera moves, and on demand once nothing does (reduced motion,
+ * a stopped factory). Never while the tab is hidden or the canvas is off screen. The pixel
+ * ratio is capped at 2. Throws when WebGL can't start; calls `onLost` when the context is lost
+ * and doesn't come back.
  */
 
 export type StageContent = WorldContent;
@@ -47,14 +49,14 @@ export interface StageEvents {
 const MAX_DPR = 2;
 /** How long a lost context may take to come back before the view gives up on it. */
 const RESTORE_MS = 3000;
-/** Idle loops draw at most this often. */
-export const IDLE_FPS = 30;
 
 export class FloorStage {
   private readonly renderer: WebGLRenderer;
   private readonly scene = new ThreeScene();
   private readonly rig = new CameraRig();
   private readonly world = new FloorWorld();
+  /** The idle rate, from what the last frames cost. */
+  private readonly pacer = new FramePacer();
   private content: StageContent | null = null;
   private framing = "";
   private focus: StoreyFocus = "both";
@@ -76,6 +78,8 @@ export class FloorStage {
   /** Frames drawn, for the dev stats overlay. */
   drawn = 0;
   private timed = { ms: 0, frames: 0 };
+  /** Main-thread cost of the last frame, for the pacer. */
+  private lastFrameMs = 0;
   private lastShadow = 0;
   /** The scene changed (data, focus, size): redraw the shadows with the next frame. */
   private shadowsDirty = true;
@@ -226,11 +230,11 @@ export class FloorStage {
    * Draw calls and triangles of the last frame, frames drawn, and the main thread's time per
    * frame in milliseconds, averaged since the last call (the dev stats overlay).
    */
-  stats(): { calls: number; triangles: number; drawn: number; ms: number } {
+  stats(): { calls: number; triangles: number; drawn: number; ms: number; rate: number } {
     const r = this.renderer.info.render;
     const ms = this.timed.frames ? this.timed.ms / this.timed.frames : 0;
     this.timed = { ms: 0, frames: 0 };
-    return { calls: r.calls, triangles: r.triangles, drawn: this.drawn, ms };
+    return { calls: r.calls, triangles: r.triangles, drawn: this.drawn, ms, rate: this.pacer.rate };
   }
 
   setPreview(image: HTMLImageElement | null, mode?: string, title?: string) {
@@ -278,7 +282,7 @@ export class FloorStage {
       return;
     }
     if (this.timer || !this.world.animating(this.clock(), this.reducedMotion)) return;
-    const wait = Math.max(0, 1000 / IDLE_FPS - (performance.now() - this.lastDrawn) - 4);
+    const wait = Math.max(0, 1000 / this.pacer.rate - (performance.now() - this.lastDrawn) - 4);
     this.timer = window.setTimeout(() => {
       this.timer = 0;
       if (!this.raf && this.canDraw()) this.raf = requestAnimationFrame(this.frame);
@@ -289,8 +293,11 @@ export class FloorStage {
     this.raf = 0;
     const dt = this.last ? Math.min(0.1, (now - this.last) / 1000) : 1 / 60;
     this.last = now;
+    const moving = this.rig.moving;
     this.rig.step(dt);
     this.draw();
+    // Only idle frames pace the floor: a camera move draws every display frame anyway.
+    if (!moving) this.pacer.sample(this.lastFrameMs);
     this.dirty = false;
     this.lastDrawn = performance.now();
     if (!this.rig.moving && !this.world.animating(this.clock(), this.reducedMotion)) this.last = 0;
@@ -300,7 +307,8 @@ export class FloorStage {
   private draw(): void {
     const start = performance.now();
     this.drawFrame();
-    this.timed.ms += performance.now() - start;
+    this.lastFrameMs = performance.now() - start;
+    this.timed.ms += this.lastFrameMs;
     this.timed.frames += 1;
   }
 
@@ -308,7 +316,7 @@ export class FloorStage {
     const t = this.clock();
     if (this.content) this.world.draw(t, this.reducedMotion, this.selected);
     const now = performance.now();
-    if (this.shadowsDirty || now - this.lastShadow >= 1000 / IDLE_FPS - 4) {
+    if (this.shadowsDirty || now - this.lastShadow >= 1000 / this.pacer.rate - 4) {
       this.renderer.shadowMap.needsUpdate = true;
       this.lastShadow = now;
       this.shadowsDirty = false;

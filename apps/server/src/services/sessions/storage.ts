@@ -131,7 +131,7 @@ export class StorageService {
         .filter((s) => s.worktreePath && !s.worktreeRemovedAt)
         .map((s) => key(s.worktreePath as string)),
     );
-    const unknown = inventory(home).filter((dir) => !paths.has(key(dir)));
+    const unknown = (await inventory(home)).filter((dir) => !paths.has(key(dir)));
     let branches = 0,
       checkpoints = 0;
     const common = new Set<string>();
