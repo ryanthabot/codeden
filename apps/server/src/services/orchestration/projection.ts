@@ -1,10 +1,14 @@
 import type { EventOf } from "@codeden/contracts";
 import { eq, inArray } from "drizzle-orm";
-import { conflicts, notices } from "../../db/schema-orchestration";
+import { conflicts, notices, sendOnces } from "../../db/schema-orchestration";
 import type { Tx } from "../../events/projection-db";
 
 type OrchestrationEvent = EventOf<
-  "notice.created" | "notice.delivered" | "notice.returned" | "conflict.created"
+  | "notice.created"
+  | "notice.delivered"
+  | "notice.returned"
+  | "conflict.created"
+  | "send_once.created"
 >;
 
 /** Project orchestration events (§8) inside the append transaction, so they can be rebuilt. */
@@ -61,6 +65,12 @@ export function applyOrchestrationProjection(tx: Tx, e: OrchestrationEvent): voi
         })
         .onConflictDoNothing()
         .run();
+      return;
+    }
+    case "send_once.created": {
+      const { record } = e.payload;
+      const row = { id: record.id, record, sentAt: record.sentAt };
+      tx.insert(sendOnces).values(row).onConflictDoUpdate({ target: sendOnces.id, set: row }).run();
       return;
     }
   }

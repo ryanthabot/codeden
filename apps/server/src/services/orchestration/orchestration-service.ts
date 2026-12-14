@@ -58,6 +58,7 @@ import {
 import { Reminders } from "./reminders";
 import { RoleLimitSwitch } from "./role-limit-switch";
 import { type OrchestrationRole, RoleSessions } from "./role-sessions";
+import { SendOnceService } from "./send-once";
 import { type WakeResult, WakeScheduler, type WakeSchedulerOptions } from "./wake-scheduler";
 
 export interface OrchestrationOptions {
@@ -120,6 +121,8 @@ export class OrchestrationService {
   readonly wakes: WakeScheduler;
   readonly loops: LoopGuard;
   readonly reminders: Reminders;
+  /** Send once (the control page, #24): split, edit, send, track. */
+  readonly sendOnce: SendOnceService;
   private readonly cards: NoticeCards;
   private readonly delivery: NoticeDelivery;
   /** Moves a role to another provider when its own hits its usage limit (§8.1). */
@@ -149,6 +152,14 @@ export class OrchestrationService {
     this.conflicts = new ConflictService({
       ...deps,
       onRecorded: (record) => this.onConflict(record),
+    });
+    this.sendOnce = new SendOnceService({
+      db: deps.db,
+      store: deps.store,
+      sessions: deps.sessions,
+      projects: deps.projects,
+      repo: deps.repo,
+      conflicts: this.conflicts,
     });
     this.asks = new PmAsks({
       db: deps.db,
