@@ -4,6 +4,7 @@ import {
   type FactoryDismissRequest,
   type FactoryItem,
   type FactoryRetryMode,
+  type FactorySetDueRequest,
   type FactorySetTypeRequest,
   type ReviewVerdict,
   type Session,
@@ -111,6 +112,30 @@ export async function setType(
   }));
   if (item.type !== req.type) await announceType(ctx, projectId, updated, classification);
   return updated;
+}
+
+/** Set or clear the due date of a work item (owner-set on the control page). */
+export function setDue(
+  ctx: FactoryContext,
+  projectId: string,
+  req: FactorySetDueRequest,
+): FactoryItem {
+  projectItem(ctx, projectId, req.itemId);
+  const noticeId = `factory:due:${req.itemId}`;
+  const existing = ctx.inbox.find(noticeId);
+  if (existing && existing.status === "open") {
+    try {
+      ctx.inbox.settle(existing, { note: "Due date updated" } as any);
+    } catch {
+      try {
+        (ctx.inbox as any).close(existing, "resolved", { note: "Due date updated" });
+      } catch {}
+    }
+  }
+  return ctx.store.updateItem(req.itemId, (i) => {
+    const { due_warned, ...nudges } = i.nudges ?? {};
+    return { ...i, dueAt: req.dueAt, nudges };
+  });
 }
 
 /**
