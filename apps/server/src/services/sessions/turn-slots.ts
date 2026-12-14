@@ -32,8 +32,9 @@ export function resolveTurnLimit(
 }
 
 /**
- * The most turns one project may hold at once. Half the limit (rounded up), so with at least
- * two slots no single project can take them all and another project always gets one (issue #4).
+ * The most turns one project may hold while another project has a turn waiting: half the
+ * limit (rounded up), so a project with work always gets a slot (issue #4). With nobody else
+ * waiting a single project may use the whole limit.
  */
 export function projectTurnLimit(limit: number): number {
   return Math.max(1, Math.ceil(Math.max(1, limit) / 2));
@@ -90,9 +91,9 @@ export class TurnSlots {
   }
 
   /**
-   * Ask for a turn slot. Granted (with a release) when the limit has room, the project holds
-   * less than its share, and free memory is above the reserve; otherwise refused with the
-   * reason and place in line, nothing held.
+   * Ask for a turn slot. Granted (with a release) when there is room in the limit, free memory
+   * is above the reserve, and the project keeps to its share while another project waits;
+   * otherwise refused with the reason and place in line, nothing held.
    */
   async admit(session: Participant): Promise<TurnAdmission> {
     if (this.exempt(session)) return { granted: true, release: () => {} };
@@ -111,7 +112,12 @@ export class TurnSlots {
       return this.refuse(session, `Waiting for a free turn (${this.held.size} running)`);
     }
     const share = projectTurnLimit(limit);
-    if (this.heldInProject(session.projectId) >= share) {
+    // Fairness only while another project has a turn waiting: one project alone may use every
+    // slot, and once another waits, the project that holds more than its share gives way.
+    if (
+      this.heldInProject(session.projectId) >= share &&
+      this.otherProjectWaiting(session.projectId)
+    ) {
       return this.refuse(session, `Waiting for a free turn (this project already runs ${share})`);
     }
     this.held.set(session.id, { projectId: session.projectId, at: this.now() });
@@ -142,6 +148,12 @@ export class TurnSlots {
     let count = 0;
     for (const holder of this.held.values()) if (holder.projectId === projectId) count++;
     return count;
+  }
+
+  /** Whether a turn of another project waits, so this project keeps to its share. */
+  private otherProjectWaiting(projectId: string | null): boolean {
+    for (const waiter of this.waiting.values()) if (waiter.projectId !== projectId) return true;
+    return false;
   }
 
   private refuse(session: Participant, reason: string): TurnAdmission {

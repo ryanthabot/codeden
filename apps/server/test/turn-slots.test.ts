@@ -63,7 +63,7 @@ describe("shared turn limit", () => {
     expect((await slots.admit(session("pm", "project-1", "pm"))).granted).toBe(true);
   });
 
-  it("does not let one project take every slot", async () => {
+  it("does not let one project take every slot while another project waits", async () => {
     const { TurnSlots } = await import("../src/services/sessions/turn-slots");
     const slots = new TurnSlots({
       limit: () => 2,
@@ -71,8 +71,13 @@ describe("shared turn limit", () => {
       reserveBytes: () => 2 * GiB,
     });
     expect((await slots.admit(session("a1", "project-1"))).granted).toBe(true);
-    const second = await slots.admit(session("a2", "project-1"));
-    expect(second.granted).toBe(false);
+    // Nobody else waits: one project may use every slot (a lone project is not cut in half).
+    expect((await slots.admit(session("a2", "project-1"))).granted).toBe(true);
+    // project-2 has work: it waits for a slot...
+    expect((await slots.admit(session("b1", "project-2"))).granted).toBe(false);
+    slots.release("a2");
+    // ...and project-1 may not take the freed one back while it does.
+    expect((await slots.admit(session("a3", "project-1"))).granted).toBe(false);
     expect((await slots.admit(session("b1", "project-2"))).granted).toBe(true);
   });
 });
