@@ -12,6 +12,7 @@ import type { CodeDenClient } from "./api/client";
 import { syncSessionQueries } from "./archived-sessions";
 import { invalidateAutomations } from "./automations";
 import { bounded } from "./bounded";
+import { invalidateControl } from "./control";
 import { invalidateFactory } from "./factory";
 import { snapshotKey } from "./queries";
 import { applyDomainEvent } from "./snapshot-reducer";
@@ -88,6 +89,7 @@ export function startRealtime(client: CodeDenClient, queryClient: QueryClient): 
       invalidateWorkbench(queryClient, env);
       invalidateAutomations(queryClient, env);
       invalidateFactory(queryClient, env);
+      invalidateControl(queryClient, env);
     }
     if (env.seq > conn().seq) conn().setSeq(env.seq);
     for (const l of listeners) l(env);

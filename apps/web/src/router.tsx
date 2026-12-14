@@ -35,6 +35,7 @@ const NewAutomationPage = lazyRouteComponent(
   "NewAutomationPage",
 );
 const AutomationsPage = lazyRouteComponent(() => import("@/routes/automations"), "AutomationsPage");
+const ControlPage = lazyRouteComponent(() => import("@/routes/control"), "ControlPage");
 const FactoryItemPage = lazyRouteComponent(
   () => import("@/routes/factory-item"),
   "FactoryItemPage",
@@ -361,6 +362,15 @@ const inboxRoute = createRoute({
   }),
 });
 
+/** The control page: one view across projects (its daily summary for now). */
+const controlRoute = createRoute({
+  getParentRoute: () => shell,
+  path: "/control",
+  component: withPage(ControlPage, function Control() {
+    return <ControlPage />;
+  }),
+});
+
 const reportsRoute = createRoute({
   getParentRoute: () => shell,
   path: "/reports",
@@ -377,6 +387,7 @@ const routeTree = rootRoute.addChildren([
     createRoute({ getParentRoute: () => shell, path: "/", component: HomePage }),
     groupRoute,
     inboxRoute,
+    controlRoute,
     reportsRoute,
     searchRoute,
     sessionRoute,

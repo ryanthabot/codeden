@@ -9,6 +9,7 @@ import type {
   CliUpdateStatus,
   CompactSessionResponse,
   ConflictRecord,
+  ControlSummary,
   CreateProjectGroupRequest,
   CreateProjectRequest,
   CreateProjectResponse,
@@ -291,6 +292,11 @@ export interface CodeDenClient {
   readonly automations: AutomationsApi;
   /** Autonomy modes, the vision, the factory panel and kill switches (§10.1, experimental). */
   readonly factory: FactoryApi;
+  /**
+   * The owner's daily summary across every project (the control page): today's merges, what is
+   * stuck and why, and what needs an answer. Computed when read; nothing is stored.
+   */
+  controlSummary(): Promise<ControlSummary>;
 
   // Settings.
   updateSettings(patch: SettingsPatch): Promise<Settings>;
