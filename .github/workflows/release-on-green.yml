@@ -1,0 +1,116 @@
+name: Release on green
+
+# When CI finishes green on main, start a patch release automatically.
+#
+# Trigger: workflow_run fires after the "CI" workflow completes (this file runs from the
+# default branch, not from the head commit). We only act on a successful run for `main`.
+#
+# Guards (the job exits without dispatching when any applies):
+# - The head commit is a release commit (`chore(release): ...`), or the latest `v*` tag
+#   already points at it. The release workflow pushes that commit and tag with GITHUB_TOKEN,
+#   which does not start CI or another release run, but this also blocks a manual re-run of
+#   CI on a release commit from spawning a duplicate release.
+# - There is no changelog fragment in `changes/` (only README.md / no *.md notes) at the
+#   head commit, so there is nothing user-facing to release.
+#
+# The dispatch is a plain `workflow_dispatch` of release.yml (patch). Manual dispatch and
+# pushed `v*.*.*` tag releases are unchanged; release.yml's concurrency group prevents two
+# releases from running at once and never cancels one in flight.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+# Serialize decisions so two near-simultaneous green CI runs don't both dispatch. The
+# in-flight/queued check below then skips the second; release.yml's own concurrency group
+# is the hard guarantee that a release is never cancelled or doubled.
+concurrency:
+  group: release-on-green
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  release:
+    name: Dispatch a patch release
+    # Only a successful CI run on main. Failures, cancellations, and non-success conclusions
+    # start nothing.
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the tested commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+
+      - name: Decide whether a release is needed
+        id: decide
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_MESSAGE: ${{ github.event.workflow_run.head_commit.message }}
+        run: |
+          set -euo pipefail
+
+          subject=$(printf '%s' "$HEAD_MESSAGE" | head -n 1)
+          echo "head: $HEAD_SHA"
+          echo "subject: $subject"
+
+          # Guard: the release workflow commits `chore(release): X.Y.Z` and tags it. Never
+          # release a release commit (and never re-release an already-tagged head).
+          if [[ "$subject" == chore\(release\):* ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping: head commit is a release commit."
+            exit 0
+          fi
+
+          git fetch --tags --force
+          tag_at_head=$(git tag --points-at "$HEAD_SHA" --list 'v*' | head -n 1 || true)
+          if [ -n "$tag_at_head" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping: head commit is already tagged ($tag_at_head)."
+            exit 0
+          fi
+
+          # Guard: nothing user-facing to release when changes/ has no fragment (only README.md
+          # or other non-fragment files). A fragment is a .md file that is not README.md.
+          shopt -s nullglob nocaseglob
+          fragments=()
+          for f in changes/*.md; do
+            base=$(basename "$f")
+            if [ "${base,,}" != "readme.md" ]; then
+              fragments+=("$base")
+            fi
+          done
+          if [ ${#fragments[@]} -eq 0 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping: no changelog fragment in changes/ (nothing to release)."
+            exit 0
+          fi
+
+          # Guard: a release is already running or queued (e.g. two green merges in a row). The
+          # release workflow also has a concurrency group, but skipping here avoids queueing a
+          # second run that would bump an empty "Maintenance release" after the first consumes
+          # the fragments.
+          active=$(gh run list --workflow release.yml --limit 20 --json status --jq '[.[] | select(.status != "completed")] | length')
+          if [ "$active" -gt 0 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping: a release run is already active ($active)."
+            exit 0
+          fi
+
+          printf 'Fragments found (%s):\n' "${#fragments[@]}"
+          printf ' - %s\n' "${fragments[@]}"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Dispatch the patch release
+        if: steps.decide.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run release.yml --ref main -f release=patch
