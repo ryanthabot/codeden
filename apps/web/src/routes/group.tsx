@@ -6,6 +6,7 @@ import {
   projectGroupView,
   type Session,
 } from "@codeden/contracts";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   CircleCheck,
@@ -93,12 +94,25 @@ export function GroupPage({ groupId }: { groupId: string }) {
   const [busy, setBusy] = useState(false);
   const [brief, setBrief] = useState("");
   const [title, setTitle] = useState("");
+  // The snapshot carries only the newest plans per group, so older ones are fetched on demand.
+  const [showOlder, setShowOlder] = useState(false);
+  const older = useQuery({
+    queryKey: ["group-plans", groupId] as const,
+    queryFn: () => client.getProjectGroupPlans(groupId),
+    enabled: showOlder,
+    staleTime: Infinity,
+  });
+  const plansById = new Map(
+    (data?.crossProjectPlans ?? []).filter((p) => p.groupId === groupId).map((p) => [p.id, p]),
+  );
+  for (const p of older.data ?? []) plansById.set(p.id, p);
+  const plans = [...plansById.values()].sort(
+    (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
+  );
   // Every part's session, fetched by id when the snapshot no longer carries it (an old plan's
   // archived session), so a part never reads as unstarted once its session is gone from the list.
   const sessionsById = useSessionLookups(
-    (data?.crossProjectPlans ?? [])
-      .filter((p) => p.groupId === groupId)
-      .flatMap((p) => p.parts.flatMap((part) => (part.sessionId ? [part.sessionId] : []))),
+    plans.flatMap((p) => p.parts.flatMap((part) => (part.sessionId ? [part.sessionId] : []))),
   );
 
   if (!data) return null;
@@ -115,9 +129,6 @@ export function GroupPage({ groupId }: { groupId: string }) {
   }
   const group = found;
   const views = projectGroupView(group, data.projects, data.sessions, data.inbox);
-  const plans = data.crossProjectPlans
-    .filter((p) => p.groupId === groupId)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const needsYou = views.reduce((n, v) => n + v.needsYou + v.waiting, 0);
 
   async function plan() {
@@ -306,6 +317,24 @@ export function GroupPage({ groupId }: { groupId: string }) {
                   <PlanCard key={p.id} plan={p} sessionsById={sessionsById} />
                 ))}
               </div>
+            )}
+            {!older.data && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-3"
+                disabled={older.isFetching}
+                onClick={() => {
+                  if (showOlder) void older.refetch();
+                  else setShowOlder(true);
+                }}
+              >
+                {older.isFetching
+                  ? "Loading plans…"
+                  : older.isError
+                    ? "Retry older plans"
+                    : "Show older plans"}
+              </Button>
             )}
           </section>
         </div>

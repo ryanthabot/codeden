@@ -12,7 +12,11 @@ import type { MockWorld } from "./world";
 
 type MockProjectGroupApi = Pick<
   CodeDenClient,
-  "createProjectGroup" | "updateProjectGroup" | "deleteProjectGroup" | "planCrossProject"
+  | "createProjectGroup"
+  | "updateProjectGroup"
+  | "deleteProjectGroup"
+  | "planCrossProject"
+  | "getProjectGroupPlans"
 >;
 
 const delay = <T>(value: T, ms = 120): Promise<T> =>
@@ -137,6 +141,14 @@ export function mockProjectGroupApi(
         payload: { plan },
       });
       return delay(plan, 300);
+    },
+
+    async getProjectGroupPlans(groupId) {
+      find(groupId);
+      const plans = world.snapshot.crossProjectPlans
+        .filter((p) => p.groupId === groupId)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+      return delay(plans, 120);
     },
   };
 }

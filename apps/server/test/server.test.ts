@@ -9,6 +9,7 @@ import {
   SessionSnapshot,
   SessionTranscriptExport,
   Settings,
+  SNAPSHOT_CROSS_PROJECT_PLANS_PER_GROUP,
   Snapshot,
 } from "@codeden/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -121,6 +122,53 @@ describe("api", () => {
     const snapshot = Snapshot.parse(await res.json());
     expect(snapshot.runner.state).toBe("disabled");
     expect(snapshot.seq).toBe(0);
+  });
+
+  it("keeps the snapshot's cross-project plans bounded and serves the rest on demand", async () => {
+    // The snapshot carries the newest plans per group only; the group page fetches the rest.
+    const MAX = SNAPSHOT_CROSS_PROJECT_PLANS_PER_GROUP;
+    const groupRes = await fetch(`${server.url}/api/project-groups`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ name: "Client work", projectIds: [] }),
+    });
+    expect(groupRes.status).toBe(201);
+    const { group } = (await groupRes.json()) as { group: { id: string; name: string } };
+    const total = MAX + 5;
+    for (let i = 0; i < total; i++) {
+      const at = new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString();
+      server.store.append([
+        {
+          type: "crossProjectPlan.created",
+          sessionId: null,
+          payload: {
+            plan: {
+              id: `plan-${String(i).padStart(3, "0")}`,
+              groupId: group.id,
+              groupName: group.name,
+              brief: `Brief ${i}`,
+              title: null,
+              parts: [],
+              createdAt: at,
+              updatedAt: at,
+            },
+          },
+        },
+      ]);
+    }
+    const snapshot = Snapshot.parse(
+      await (await fetch(`${server.url}/api/snapshot`, { headers: auth })).json(),
+    );
+    expect(snapshot.crossProjectPlans).toHaveLength(MAX);
+    expect(snapshot.crossProjectPlans.at(-1)?.id).toBe(
+      `plan-${String(total - 1).padStart(3, "0")}`,
+    );
+    // The group page loads the older ones from the plans route.
+    const plansRes = await fetch(`${server.url}/api/project-groups/${group.id}/plans`, {
+      headers: auth,
+    });
+    const { plans } = (await plansRes.json()) as { plans: Array<{ id: string }> };
+    expect(plans).toHaveLength(total);
   });
 
   it("patches and persists settings", async () => {

@@ -5,10 +5,11 @@ import {
   type CrossProjectPlanPart,
   type PlanCrossProjectRequest,
   ProjectGroup,
+  SNAPSHOT_CROSS_PROJECT_PLANS_PER_GROUP,
   StartSessionRequest,
   type UpdateProjectGroupRequest,
 } from "@codeden/contracts";
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import type { Db } from "../../db/client";
 import { rowToCrossProjectPlan, rowToProjectGroup } from "../../db/rows";
 import { crossProjectPlans, projectGroups } from "../../db/schema";
@@ -23,6 +24,10 @@ export interface ProjectGroupsServiceDeps {
   projects: ProjectService;
   sessions: SessionService;
 }
+
+/** Plans oldest first, ids breaking ties (the order the snapshot and the group page use). */
+const byAge = (a: CrossProjectPlan, b: CrossProjectPlan) =>
+  a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
 
 /**
  * Project groups and the cross-project plans planned from them (control page). Groups are the
@@ -96,9 +101,30 @@ export class ProjectGroupsService {
           .where(eq(crossProjectPlans.groupId, groupId))
           .all()
       : this.deps.db.select().from(crossProjectPlans).all();
-    return rows
-      .map(rowToCrossProjectPlan)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    return rows.map(rowToCrossProjectPlan).sort(byAge);
+  }
+
+  /**
+   * The plans the app snapshot carries: the newest `SNAPSHOT_CROSS_PROJECT_PLANS_PER_GROUP` of
+   * each group, oldest first. A plan holds its whole brief and every part, so the snapshot stays
+   * bounded however many plans the owner made; a group's older ones are loaded from
+   * `plans(groupId)` when its page asks.
+   */
+  snapshotPlans(): CrossProjectPlan[] {
+    const groupIds = this.deps.db
+      .selectDistinct({ groupId: crossProjectPlans.groupId })
+      .from(crossProjectPlans)
+      .all();
+    const rows = groupIds.flatMap(({ groupId }) =>
+      this.deps.db
+        .select()
+        .from(crossProjectPlans)
+        .where(eq(crossProjectPlans.groupId, groupId))
+        .orderBy(desc(crossProjectPlans.createdAt), desc(crossProjectPlans.id))
+        .limit(SNAPSHOT_CROSS_PROJECT_PLANS_PER_GROUP)
+        .all(),
+    );
+    return rows.map(rowToCrossProjectPlan).sort(byAge);
   }
 
   /**

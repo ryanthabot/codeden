@@ -7,6 +7,7 @@ import {
   ControlSummary,
   CreateProjectResponse,
   CrossProjectPlanResponse,
+  CrossProjectPlansResponse,
   DiffResult,
   DisconnectGithubResponse,
   DismissInboxResponse,
@@ -224,6 +225,8 @@ export function createHttpClient(origin: string, opts: HttpClientOptions = {}): 
     },
     planCrossProject: (id, input) =>
       post(`/project-groups/${enc(id)}/plan`, input, (v) => CrossProjectPlanResponse.parse(v).plan),
+    getProjectGroupPlans: (id) =>
+      get(`/project-groups/${enc(id)}/plans`, (v) => CrossProjectPlansResponse.parse(v).plans),
     automations: httpAutomationsApi(http),
     factory: httpFactoryApi(http),
     controlSummary: () => get("/control/summary", (v) => ControlSummary.parse(v)),

@@ -289,6 +289,11 @@ export interface CodeDenClient {
    * replace this when it lands).
    */
   planCrossProject(groupId: string, input: PlanCrossProjectRequest): Promise<CrossProjectPlan>;
+  /**
+   * Every plan of a group, oldest first. The snapshot carries only the newest ones per group,
+   * so the group page loads the rest with this when the owner asks for older plans.
+   */
+  getProjectGroupPlans(groupId: string): Promise<CrossProjectPlan[]>;
   readonly automations: AutomationsApi;
   /** Autonomy modes, the vision, the factory panel and kill switches (§10.1, experimental). */
   readonly factory: FactoryApi;

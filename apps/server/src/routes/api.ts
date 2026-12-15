@@ -204,7 +204,7 @@ function buildSnapshot(ctx: ApiContext): Snapshot {
     inbox: s.inbox.list({ status: "open" }),
     automations: s.db.select().from(automations).all().map(rowToAutomation),
     projectGroups: s.projectGroups.list(),
-    crossProjectPlans: s.projectGroups.plans(),
+    crossProjectPlans: s.projectGroups.snapshotPlans(),
     scheduled: s.orchestration.automation.listScheduledRuns(null, 20),
     roleSessions: s.orchestration.roles.refs(),
     ...ctx.runnerStatus(),
