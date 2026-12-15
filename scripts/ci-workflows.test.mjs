@@ -170,3 +170,18 @@ describe("CI workflows", () => {
     expect(merge.run).toContain("headRefOid");
   });
 });
+
+describe("the release workflow", () => {
+  const release = readFileSync(join(WORKFLOWS, "release.yml"), "utf8");
+
+  // `codeden` on npm is the official package: publishing it from this fork would overwrite
+  // it, and npm's OIDC trust is for the official repository, not this one. The fork
+  // releases through GitHub Releases only (.codeden/VISION.md), so a restored publish step
+  // (e.g. from an upstream sync) must fail here.
+  it("never publishes to npm", () => {
+    const publishes = workflowCommands(release).filter((line) =>
+      /\b(?:npm|pnpm|yarn)\s+(?:npm\s+)?publish\b/.test(line),
+    );
+    expect(publishes, "this fork releases through GitHub Releases only").toEqual([]);
+  });
+});
