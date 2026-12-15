@@ -19,7 +19,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
 import { GroupDialog } from "@/components/groups/group-dialog";
 import {
@@ -119,11 +119,20 @@ export function GroupPage({ groupId }: { groupId: string }) {
   const found = data.projectGroups.find((g) => g.id === groupId);
   if (!found) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-sm text-muted-foreground">
-        This group doesn't exist (it may have been deleted).
-        <Button variant="outline" size="sm" asChild>
-          <Link to="/">Back to the control page</Link>
-        </Button>
+      <div className="min-h-0 flex-1 overflow-y-auto scroll-thin">
+        <div className="mx-auto w-full max-w-3xl space-y-8 px-6 py-8">
+          <div className="flex flex-col items-center gap-3 text-center text-sm text-muted-foreground">
+            This group doesn't exist (it may have been deleted).
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/">Back to the control page</Link>
+            </Button>
+          </div>
+          <PlansSection
+            plans={plans}
+            sessionsById={sessionsById}
+            empty="No cross-project plans were started from this group."
+          />
+        </div>
       </div>
     );
   }
@@ -305,38 +314,31 @@ export function GroupPage({ groupId }: { groupId: string }) {
             </div>
           </section>
 
-          <section aria-label="Cross-project plans">
-            <h2 className="mb-2 text-sm font-semibold">Plans</h2>
-            {plans.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                No cross-project plan yet. One brief above starts a part in every project.
-              </p>
-            ) : (
-              <div className="space-y-3">
-                {plans.map((p) => (
-                  <PlanCard key={p.id} plan={p} sessionsById={sessionsById} />
-                ))}
-              </div>
-            )}
-            {!older.data && (
-              <Button
-                variant="outline"
-                size="sm"
-                className="mt-3"
-                disabled={older.isFetching}
-                onClick={() => {
-                  if (showOlder) void older.refetch();
-                  else setShowOlder(true);
-                }}
-              >
-                {older.isFetching
-                  ? "Loading plans…"
-                  : older.isError
-                    ? "Retry older plans"
-                    : "Show older plans"}
-              </Button>
-            )}
-          </section>
+          <PlansSection
+            plans={plans}
+            sessionsById={sessionsById}
+            empty="No cross-project plan yet. One brief above starts a part in every project."
+            olderControl={
+              !older.data && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="mt-3"
+                  disabled={older.isFetching}
+                  onClick={() => {
+                    if (showOlder) void older.refetch();
+                    else setShowOlder(true);
+                  }}
+                >
+                  {older.isFetching
+                    ? "Loading plans…"
+                    : older.isError
+                      ? "Retry older plans"
+                      : "Show older plans"}
+                </Button>
+              )
+            }
+          />
         </div>
       </div>
       <GroupDialog open={editing} onOpenChange={setEditing} group={group} />
@@ -357,6 +359,36 @@ export function GroupPage({ groupId }: { groupId: string }) {
         </AlertDialogContent>
       </AlertDialog>
     </>
+  );
+}
+
+/** A group's plans, read-only: follow each part's session and what it is doing now. */
+function PlansSection({
+  plans,
+  sessionsById,
+  empty,
+  olderControl,
+}: {
+  plans: CrossProjectPlan[];
+  sessionsById: ReadonlyMap<string, Session>;
+  empty: string;
+  /** Extra read-only control after the list, such as loading a group's older plans. */
+  olderControl?: ReactNode;
+}) {
+  return (
+    <section aria-label="Cross-project plans">
+      <h2 className="mb-2 text-sm font-semibold">Plans</h2>
+      {plans.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{empty}</p>
+      ) : (
+        <div className="space-y-3">
+          {plans.map((p) => (
+            <PlanCard key={p.id} plan={p} sessionsById={sessionsById} />
+          ))}
+        </div>
+      )}
+      {olderControl}
+    </section>
   );
 }
 
