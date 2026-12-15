@@ -66,7 +66,7 @@ export function factoryLive(item: FactoryProofItem): {
     if (/did not finish/i.test(note)) return { live: "not_checked", liveDetail: note };
     if (/^could not read ci/i.test(note)) return { live: "not_checked", liveDetail: note };
     if (/no merge commit/i.test(note)) return { live: "not_checked", liveDetail: note };
-    if (/failed/i.test(note)) return { live: "not_live", liveDetail: note };
+    if (/failed|fails/i.test(note)) return { live: "not_live", liveDetail: note };
     return { live: "not_checked", liveDetail: note };
   }
   return { live: "not_checked", liveDetail: "Its merge is not being watched" };
