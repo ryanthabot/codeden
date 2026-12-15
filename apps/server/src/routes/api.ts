@@ -84,7 +84,6 @@ export function createApi(ctx: ApiContext) {
       .route("/projects", projectRoutes(s))
       .route("/control", controlRoutes(s))
       .route("/execution", executionRoutes(s))
-      .route("/control", controlRoutes(s))
       .route("/projects", projectGithubRoutes(s))
       .route("/projects", projectFactoryRoutes(s))
       .route("/factory", factoryRoutes(s))
