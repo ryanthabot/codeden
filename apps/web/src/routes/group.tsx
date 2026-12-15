@@ -129,6 +129,9 @@ export function GroupPage({ groupId }: { groupId: string }) {
   }
   const group = found;
   const views = projectGroupView(group, data.projects, data.sessions, data.inbox);
+  // The plan starts a part per active member and skips archived ones, so the button counts
+  // exactly what it will start (the member list still shows every row, archived included).
+  const planTargets = views.filter((view) => !view.archived);
   const needsYou = views.reduce((n, v) => n + v.needsYou + v.waiting, 0);
 
   async function plan() {
@@ -297,10 +300,10 @@ export function GroupPage({ groupId }: { groupId: string }) {
               />
               <Button
                 size="sm"
-                disabled={busy || !brief.trim() || group.projectIds.length === 0}
+                disabled={busy || !brief.trim() || planTargets.length === 0}
                 onClick={() => void plan()}
               >
-                <Play /> Plan in {group.projectIds.length} projects
+                <Play /> Plan in {planTargets.length} projects
               </Button>
             </div>
           </section>
