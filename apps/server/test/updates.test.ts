@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { DesktopUpdateCommand, DesktopUpdateState, UpdateMode } from "@codeden/contracts";
 import type { ResolvedCommand } from "@codeden/providers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -11,10 +12,15 @@ import {
   readPointer,
   writePointer,
 } from "../src/services/updates/app-dir";
+import { type DesktopUpdater, DesktopUpdateService } from "../src/services/updates/desktop";
 import { installAppVersion } from "../src/services/updates/installer";
 import { writeUpdateResult } from "../src/services/updates/last-result";
 import { changelogSection, fetchReleaseNotes } from "../src/services/updates/registry";
-import { type SelfUpdateHost, UpdateService } from "../src/services/updates/service";
+import {
+  FORK_UPDATE_MESSAGE,
+  type SelfUpdateHost,
+  UpdateService,
+} from "../src/services/updates/service";
 
 const REGISTRY = "http://registry.test";
 const fakeNpm: ResolvedCommand = {
@@ -53,99 +59,125 @@ const packagedHost = (restart?: SelfUpdateHost["restart"]): SelfUpdateHost => ({
   launcherVersion: "0.1.0",
 });
 
+/** A scripted desktop main process for the "desktop path unchanged" check below. */
+class FakeDesktop implements DesktopUpdater {
+  current: DesktopUpdateState = {
+    phase: "idle",
+    current: "0.1.0",
+    latest: null,
+    checkedAt: null,
+    percent: null,
+    error: null,
+    unsupported: null,
+  };
+  commands: DesktopUpdateCommand[] = [];
+  private readonly listeners = new Set<(s: DesktopUpdateState) => void>();
+
+  state() {
+    return this.current;
+  }
+  onChange(listener: (s: DesktopUpdateState) => void) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+  private set(patch: Partial<DesktopUpdateState>) {
+    this.current = { ...this.current, ...patch };
+    for (const l of this.listeners) l(this.current);
+  }
+  async run(command: DesktopUpdateCommand) {
+    this.commands.push(command);
+    if (command === "check") {
+      this.set({
+        phase: "available",
+        latest: "0.2.0",
+        checkedAt: new Date().toISOString(),
+      });
+    } else if (command === "download") {
+      this.set({ phase: "downloaded", percent: 100 });
+    }
+  }
+}
+
 afterEach(() => {
   vi.useRealTimers();
   delete process.env.FAKE_NPM_FAIL;
   delete process.env.FAKE_NPM_REPORT;
 });
 
-describe("update check (§16)", () => {
-  it("asks for the latest dist-tag every six hours, refreshing on request", async () => {
-    let now = Date.parse("2026-11-07T10:00:00Z");
-    const r = registry("0.2.0");
-    const s = new UpdateService({
-      home: tempHome(),
-      mode: () => "notify",
-      registry: REGISTRY,
-      fetch: r.fetch,
-      current: "0.1.0",
-      now: () => now,
-    });
-    expect(await s.status()).toMatchObject({
-      current: "0.1.0",
-      latest: "0.2.0",
-      updateAvailable: true,
-      enabled: true,
-      mode: "notify",
-      source: "source",
-      state: "idle",
-      canRestart: false,
-      error: null,
-    });
-    await s.status();
-    expect(r.calls).toEqual([`${REGISTRY}/-/package/codeden/dist-tags`]);
-    await s.status({ refresh: true });
-    expect(r.calls).toHaveLength(2);
-    now += 7 * 3600_000;
-    await s.status();
-    expect(r.calls).toHaveLength(3);
+describe("update check (FORK-ONLY #45: no npm in this fork)", () => {
+  it("never asks the npm registry and never installs, whatever the mode", async () => {
+    for (const mode of ["notify", "auto", "off"] as const satisfies UpdateMode[]) {
+      const home = tempHome();
+      const r = registry("9.9.9");
+      let installs = 0;
+      const s = new UpdateService({
+        home,
+        mode: () => mode,
+        registry: REGISTRY,
+        fetch: r.fetch,
+        current: "0.1.0",
+        host: packagedHost(),
+        install: async ({ version }) => {
+          installs++;
+          fakeInstall(home, version);
+        },
+      });
+      s.start();
+      expect(await s.status({ refresh: true })).toMatchObject({
+        current: "0.1.0",
+        latest: null,
+        updateAvailable: false,
+        enabled: false,
+        mode,
+        source: "packaged",
+        state: "idle",
+        error: null,
+        command: FORK_UPDATE_MESSAGE,
+      });
+      s.stop();
+      expect(r.calls).toEqual([]);
+      expect(installs).toBe(0);
+      expect(readPointer(home)).toBeNull();
+      expect(listInstalled(home)).toEqual([]);
+    }
   });
 
-  it("is quiet when up to date, offline or off", async () => {
-    const base = { home: tempHome(), registry: REGISTRY, current: "0.1.0" };
-    const same = new UpdateService({
-      ...base,
+  it("leaves the desktop path unchanged: check on start, download in auto mode", async () => {
+    // Notify: checks on start and offers the newer (fork) release.
+    const notifyDesktop = new FakeDesktop();
+    const notify = new DesktopUpdateService({
+      desktop: notifyDesktop,
       mode: () => "notify",
-      fetch: registry("0.1.0").fetch,
+      current: "0.1.0",
     });
-    expect((await same.status()).updateAvailable).toBe(false);
-    const offline = new UpdateService({ ...base, mode: () => "auto", fetch: registry(null).fetch });
-    expect(await offline.status()).toMatchObject({ latest: null, updateAvailable: false });
-    expect((await offline.status()).error).toContain("ENOTFOUND");
-    const off = registry("9.9.9");
-    const disabled = new UpdateService({ ...base, mode: () => "off", fetch: off.fetch });
-    expect(await disabled.status()).toMatchObject({ enabled: false, updateAvailable: false });
-    const env = new UpdateService({
-      ...base,
-      mode: () => "notify",
-      checksDisabled: true,
-      fetch: off.fetch,
+    notify.start();
+    await vi.waitFor(() => expect(notifyDesktop.commands).toEqual(["check"]));
+    notify.stop();
+    expect(notify.snapshot()).toMatchObject({
+      source: "desktop",
+      latest: "0.2.0",
+      updateAvailable: true,
+      state: "idle",
     });
-    expect((await env.status()).enabled).toBe(false);
-    expect(off.calls).toEqual([]);
+
+    // Auto: downloads in the background and waits for a restart, as before.
+    const autoDesktop = new FakeDesktop();
+    const auto = new DesktopUpdateService({
+      desktop: autoDesktop,
+      mode: () => "auto",
+      current: "0.1.0",
+    });
+    auto.start();
+    await vi.waitFor(() => expect(autoDesktop.commands).toEqual(["check", "download"]));
+    auto.stop();
+    expect(auto.snapshot()).toMatchObject({ state: "installed", target: "0.2.0" });
   });
 });
 
-describe("one-click self-update (§16)", () => {
-  it("installs, points current.json at the new version and hands over", async () => {
+describe("one-click self-update (FORK-ONLY #45: npm install refused)", () => {
+  it("refuses to install for any host instead of fetching the official package", () => {
     const home = tempHome();
-    const restarts: Array<string | null> = [];
-    const states: string[] = [];
-    const s = new UpdateService({
-      home,
-      mode: () => "notify",
-      registry: REGISTRY,
-      fetch: registry("0.2.0").fetch,
-      current: "0.1.0",
-      host: packagedHost(({ version }) => restarts.push(version)),
-      install: async ({ version, onProgress }) => {
-        onProgress?.("added 4 packages");
-        fakeInstall(home, version);
-      },
-    });
-    s.onChange((status) => states.push(status.state));
-    await s.status();
-    expect(s.install()).toMatchObject({ state: "installing", canRestart: true });
-    await vi.waitFor(() => expect(restarts).toEqual(["0.2.0"]));
-    expect(readPointer(home)).toMatchObject({ version: "0.2.0", previous: "0.1.0" });
-    expect(s.snapshot()).toMatchObject({ state: "restarting", target: "0.2.0", canRollback: true });
-    expect(states).toContain("installing");
-    expect(states.at(-1)).toBe("restarting");
-    expect(s.snapshot().installed).toEqual([{ version: "0.2.0", current: true, valid: true }]);
-  });
-
-  it("reports install failures and refuses to update a source checkout", async () => {
-    const home = tempHome();
+    let installs = 0;
     const s = new UpdateService({
       home,
       mode: () => "notify",
@@ -153,51 +185,40 @@ describe("one-click self-update (§16)", () => {
       current: "0.1.0",
       host: packagedHost(() => {}),
       install: async () => {
-        throw new Error("npm install exited with code 1: code E404");
+        installs++;
       },
     });
-    s.install({ version: "0.2.0" });
-    await vi.waitFor(() => expect(s.snapshot().state).toBe("failed"));
-    expect(s.snapshot().installError).toContain("E404");
-    expect(readPointer(home)).toBeNull();
+    expect(() => s.install({ version: "0.2.0" })).toThrow(/npm updates are disabled in this fork/);
+    expect(() => s.install()).toThrow(/GitHub Releases/);
     const dev = new UpdateService({ home, mode: () => "notify", registry: REGISTRY });
-    expect(() => dev.install({ version: "0.2.0" })).toThrow(/running CodeDen from source/);
+    expect(() => dev.install({ version: "0.2.0" })).toThrow(/disabled in this fork/);
+    expect(installs).toBe(0);
+    expect(readPointer(home)).toBeNull();
+    expect(s.snapshot().state).toBe("idle");
   });
 
-  it("auto mode installs in the background for the next launch", async () => {
+  it("still restarts into a version already installed under <home>/app", async () => {
     const home = tempHome();
-    const restart = vi.fn();
-    const s = new UpdateService({
-      home,
-      mode: () => "auto",
-      registry: REGISTRY,
-      fetch: registry("0.3.0").fetch,
-      current: "0.1.0",
-      host: packagedHost(restart),
-      install: async ({ version }) => fakeInstall(home, version),
-    });
-    s.start();
-    await vi.waitFor(() => expect(s.snapshot().state).toBe("installed"));
-    s.stop();
-    expect(s.snapshot().target).toBe("0.3.0");
-    expect(restart).not.toHaveBeenCalled();
-    s.restartNow();
-    await vi.waitFor(() => expect(restart).toHaveBeenCalledWith({ version: "0.3.0" }));
-  });
-
-  it("without a restart hook it leaves the update for the next launch", async () => {
-    const home = tempHome();
+    fakeInstall(home, "0.2.0");
+    writePointer(home, "0.2.0", "0.1.0");
+    const restarts: Array<string | null> = [];
     const s = new UpdateService({
       home,
       mode: () => "notify",
       registry: REGISTRY,
       current: "0.1.0",
-      host: { ...packagedHost(), restartCommand: "codeden" },
-      install: async ({ version }) => fakeInstall(home, version),
+      host: packagedHost(({ version }) => restarts.push(version)),
     });
-    s.install({ version: "0.2.0" });
-    await vi.waitFor(() => expect(s.snapshot().state).toBe("installed"));
-    expect(s.snapshot()).toMatchObject({ canRestart: false, restartCommand: "codeden" });
+    expect(s.snapshot()).toMatchObject({
+      state: "installed",
+      target: "0.2.0",
+      canRestart: true,
+      canRollback: true,
+    });
+    expect(s.snapshot().installed).toEqual([{ version: "0.2.0", current: true, valid: true }]);
+    s.restartNow();
+    await vi.waitFor(() => expect(restarts).toEqual(["0.2.0"]));
+    expect(s.snapshot()).toMatchObject({ state: "restarting", target: "0.2.0" });
   });
 
   it("shows a failed hand-over recorded by the CLI once", () => {
@@ -234,6 +255,9 @@ describe("one-click self-update (§16)", () => {
   });
 });
 
+// FORK-ONLY (#45): `installAppVersion` is retained unchanged for an upstream sync and
+// tested here with a fake npm (no network); the app entry points above never call it
+// in this fork, and the prune/pointer helpers still serve rollback and restart.
 describe("side-by-side installs", () => {
   it("installs with npm into a staging folder, checks the CLI and moves it into place", async () => {
     const home = tempHome();

@@ -2,9 +2,11 @@ import { CODEDEN_VERSION, isNewerVersion, UpdateStatus } from "@codeden/contract
 import {
   applyRollback,
   ensureInstallToken,
+  FORK_UPDATE_MESSAGE,
   fetchLatestVersion,
   homePaths,
   installAppVersion,
+  NPM_UPDATES_DISABLED_IN_FORK,
   pruneInstalled,
   updateRegistry,
   writePointer,
@@ -19,6 +21,10 @@ const FROM_SOURCE =
  * `codeden update [--rollback]` (§16). With a server running it asks that server to update or
  * roll back (it restarts itself, like the "Update now" button); otherwise it installs the latest
  * version into `<home>/app` and points `current.json` at it for the next launch.
+ *
+ * FORK-ONLY (#45): the direct npm check/install below is disabled in this fork (see
+ * `NPM_UPDATES_DISABLED_IN_FORK` in the server's update service); `--rollback`, which
+ * only touches `<home>/app`, keeps working.
  */
 export async function updateCommand(
   home: string,
@@ -42,6 +48,13 @@ export async function updateCommand(
       `Rolled back. CodeDen ${result.next} starts next time (${opts.launch.restartCommand}).`,
     );
     return 0;
+  }
+
+  // FORK-ONLY (#45): never ask the npm registry or npm-install `codeden` in this fork;
+  // updates come from this fork's GitHub Releases (the desktop app installs them itself).
+  if (NPM_UPDATES_DISABLED_IN_FORK) {
+    console.error(FORK_UPDATE_MESSAGE);
+    return 1;
   }
 
   const registry = updateRegistry();
