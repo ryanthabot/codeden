@@ -1,0 +1,153 @@
+name: Sync official main
+
+# Brings the official project's main (leonvanzyl/codeden) into ours by merge, and merges the
+# pull request by itself once the checks pass on the merge result.
+#
+# Why a schedule: the official project moves without telling us, so the sync checks every 6
+# hours, and on demand from Actions > Sync official main > Run workflow.
+#
+# Guards, so a sync can never lose our work:
+# - Only leonvanzyl/codeden's main is read. The upstream remote is hardcoded below and other
+#   forks are never synced; nothing pushes to it (only origin, and only the sync branch).
+# - A run with nothing new does nothing: when official main is already an ancestor of ours it
+#   stops before touching anything.
+# - One branch (sync/upstream) and one pull request. An outdated branch is brought up to date
+#   by merging our main into it again, never by rebasing or force-pushing, and our main is
+#   never rewritten.
+# - On a conflict the merge is aborted: nothing is pushed, our main stays as it is, and the
+#   run summary reports the sync as held with the conflicting paths.
+#
+# Why the checks run here: a pull request opened with GITHUB_TOKEN does not start ci.yml
+# (GitHub's recursion guard), so it would have no checks at all. This workflow runs the same
+# core checks itself on the merge result and merges the pull request with a merge commit only
+# after they pass - never unchecked, and never counting "no required checks" as green. The
+# repository has auto-merge disabled, so `gh pr merge --auto` would fail; the merge is a
+# direct `gh pr merge --merge` after the checks.
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+# One sync at a time: two runs would race on the same branch. A queued run waits instead of
+# cancelling the one in progress, which may be in the middle of a merge or a push.
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_URL: https://github.com/leonvanzyl/codeden.git
+  SYNC_BRANCH: sync/upstream
+  PR_TITLE: "sync: official main into ours"
+
+jobs:
+  sync:
+    name: Merge official main and check the result
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # Full history: the merge needs both sides' commits, and --is-ancestor needs the shared
+      # history to answer. Always main, even when dispatched from another branch.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Merge official main into the sync branch
+        id: merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          node scripts/upstream-sync.mjs
+
+      # A plain push: if the branch somehow moved under us it is rejected, never forced.
+      - name: Push the sync branch
+        if: steps.merge.outputs.status == 'merged'
+        run: git push origin "HEAD:refs/heads/$SYNC_BRANCH"
+
+      - name: Open or update the sync pull request
+        id: pr
+        if: steps.merge.outputs.status == 'merged'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BODY: ${{ steps.merge.outputs.pr_body }}
+        run: |
+          pr=$(gh pr list --head "$SYNC_BRANCH" --state open --json number --jq '.[0].number')
+          if [ -z "$pr" ]; then
+            gh pr create --base main --head "$SYNC_BRANCH" --title "$PR_TITLE" --body-file "$PR_BODY"
+            pr=$(gh pr list --head "$SYNC_BRANCH" --state open --json number --jq '.[0].number')
+          else
+            gh pr edit "$pr" --title "$PR_TITLE" --body-file "$PR_BODY"
+          fi
+          echo "number=$pr" >> "$GITHUB_OUTPUT"
+
+      # ci.yml does not run on this pull request (see the top), so the checks that gate its
+      # merge run here, on the merge result that was just pushed.
+      - name: Install
+        if: steps.merge.outputs.status == 'merged'
+        uses: ./.github/actions/setup
+
+      - name: Typecheck
+        if: steps.merge.outputs.status == 'merged'
+        run: pnpm typecheck
+
+      - name: Lint
+        if: steps.merge.outputs.status == 'merged'
+        run: pnpm lint
+
+      - name: Test
+        if: steps.merge.outputs.status == 'merged'
+        run: pnpm test
+
+      - name: Build
+        if: steps.merge.outputs.status == 'merged'
+        run: pnpm build
+
+      - name: Merge the pull request (merge commit only)
+        if: steps.merge.outputs.status == 'merged'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.pr.outputs.number }}
+          BASE: ${{ steps.merge.outputs.base }}
+        run: |
+          # The checks ran against our main at BASE. If main moved meanwhile, GitHub would
+          # merge a result nobody checked: hold this run and let the next one re-check it.
+          git fetch --quiet origin main
+          if [ "$(git rev-parse origin/main)" != "$BASE" ]; then
+            echo "::warning::main moved while the checks ran; holding the sync for the next run"
+            echo "Held: our main moved during the run, so the merge result was not the one checked. The next run updates the sync branch and checks it again." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Same for the pull request head: merge only the commit the checks ran on.
+          head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)
+          if [ "$head" != "$(git rev-parse HEAD)" ]; then
+            echo "::warning::the pull request head moved after the checks; holding the sync"
+            echo "Held: \`$SYNC_BRANCH\` moved after the checks, so they no longer cover its head. The next run checks it again." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # GitHub computes mergeability asynchronously after a push.
+          for attempt in $(seq 1 12); do
+            state=$(gh pr view "$PR" --json mergeable --jq .mergeable)
+            if [ "$state" != UNKNOWN ]; then break; fi
+            echo "Pull request #$PR is not computed yet; waiting ($attempt/12)"
+            sleep 10
+          done
+          if [ "$state" != MERGEABLE ]; then
+            echo "::error::Pull request #$PR is $state, not MERGEABLE; not merging"
+            exit 1
+          fi
+          # Never --squash or --rebase: both sides' history is kept.
+          gh pr merge "$PR" --merge
+
+      - name: Report a failed check
+        if: failure() && steps.merge.outputs.status == 'merged'
+        run: |
+          {
+            echo "## Sync held: a check did not pass"
+            echo
+            echo "The merge result on \`$SYNC_BRANCH\` did not pass the checks, so nothing was merged. The branch and its pull request stay open; the next run checks them again."
+          } >> "$GITHUB_STEP_SUMMARY"
