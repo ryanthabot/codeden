@@ -12,6 +12,7 @@ import { startAmbient } from "./ambient";
 import { mockArchivedPage } from "./archived";
 import { mockAutomationsApi } from "./automations";
 import { scriptedCompaction } from "./compact";
+import { mockControlSummary } from "./control";
 import { mockExportSession } from "./export-session";
 import { mockFactoryApi } from "./factory";
 import { startFactoryDemo } from "./factory-demo";
@@ -59,6 +60,7 @@ export function createMockClient(opts: MockClientOptions = {}): CodeDenClient {
   const world = new MockWorld();
   const running = new Map<string, Script>();
   const queue = new MockQueue(world);
+  const factory = mockFactoryApi(world);
   if (opts.ambient) {
     startAmbient(world);
     startFactoryDemo(world);
@@ -454,7 +456,8 @@ export function createMockClient(opts: MockClientOptions = {}): CodeDenClient {
     ...mockProjectApi(world),
     ...mockProjectGroupApi(world, (input) => client.startSession(input)),
     automations: mockAutomationsApi(world),
-    factory: mockFactoryApi(world),
+    factory,
+    controlSummary: () => mockControlSummary(world, factory),
 
     async updateSettings(patch: SettingsPatch) {
       const settings = Settings.parse(deepMerge(world.snapshot.settings, patch));

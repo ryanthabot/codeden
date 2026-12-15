@@ -4,6 +4,7 @@ import {
   ClaudeSdkStatus,
   CliUpdateStatus,
   CompactSessionResponse,
+  ControlSummary,
   CreateProjectResponse,
   CrossProjectPlanResponse,
   DiffResult,
@@ -225,6 +226,7 @@ export function createHttpClient(origin: string, opts: HttpClientOptions = {}): 
       post(`/project-groups/${enc(id)}/plan`, input, (v) => CrossProjectPlanResponse.parse(v).plan),
     automations: httpAutomationsApi(http),
     factory: httpFactoryApi(http),
+    controlSummary: () => get("/control/summary", (v) => ControlSummary.parse(v)),
 
     updateSettings: (patch) => call("PATCH", "/settings", patch, (v) => Settings.parse(v)),
     secrets: httpSecretsApi(http),

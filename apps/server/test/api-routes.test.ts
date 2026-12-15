@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ClaudeSdkStatus,
+  ControlSummary,
   FsListResponse,
   InboxCounts,
   ReorderProjectsResponse,
@@ -80,6 +81,15 @@ describe("api routes", () => {
     expect(missing.status).toBe(404);
     expect(missing.json()).toMatchObject({ error: { code: "project_not_found" } });
     expect((await call("GET", "/sessions/nope")).status).toBe(404);
+  });
+
+  it("serves the control page's daily summary", async () => {
+    const res = await call("GET", "/control/summary");
+    expect(res.status).toBe(200);
+    const summary = ControlSummary.parse(res.json());
+    expect(summary.day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    // Nothing has happened yet: the page shows its explicit empty state.
+    expect(summary.projects).toEqual([]);
   });
 
   it("keeps a start waiting in the queue when no runner is available", async () => {
