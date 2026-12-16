@@ -265,6 +265,50 @@ describe("factory secrets", () => {
     expect(published(did)).not.toContain(SECRET);
   });
 
+  it("redacts a maintainer's spec feedback where it is stored and commented", async () => {
+    env = createFactoryEnv();
+    await enable({ specApproval: true });
+    const feat = env.gh.openIssue({
+      projectId: env.project.id,
+      title: "Add CSV export",
+      author: "codeden",
+      labels: ["enhancement"],
+    });
+    await tick();
+    const id = env.factory.data.items(env.project.id).find((i) => i.issue?.number === feat.number)
+      ?.id as string;
+    await env.factory.submitAnalysis(env.repo.get(item(id).builderSessionId as string), {
+      decision: "implement",
+      summary: "Missing",
+      spec: "An Export button",
+      acceptanceCriteria: ["Exports"],
+    });
+    expect(item(id).specApproval?.state).toBe("pending");
+
+    await env.factory.decideSpec(env.project.id, id, {
+      decision: "request_changes",
+      feedback: `Please also export the audit log, it uses ${SECRET}`,
+    });
+
+    const stored = JSON.stringify(item(id).specApproval);
+    const commented = env.gh.comments.map((c) => c.body).join("\n");
+    for (const text of [stored, commented]) {
+      expect(text).toContain("[redacted]");
+      expect(text).not.toContain(SECRET);
+    }
+    // The rest of the feedback stays readable, so the builder knows what to change.
+    expect(stored).toContain("Please also export the audit log");
+    expect(commented).toContain("Please also export the audit log");
+
+    // The builder's revision prompt reads the stored feedback: it carries the redacted text.
+    await env.setStatus(item(id).builderSessionId as string, "idle");
+    await tick();
+    const prompt = env.messages.map((m) => m.text).join("\n");
+    expect(prompt).toContain("Revise the spec");
+    expect(prompt).toContain("Please also export the audit log");
+    expect(prompt).not.toContain(SECRET);
+  });
+
   it("redacts a secret a reviewer quotes from its checks, reason and the PR comment", async () => {
     env = createFactoryEnv();
     await enable({ maxReviewRounds: 1 });
