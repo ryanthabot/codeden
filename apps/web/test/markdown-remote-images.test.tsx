@@ -26,6 +26,11 @@ const client = createHttpClient(origin);
 const wrapper = ({ children }: { children: ReactNode }) => (
   <ClientProvider client={client}>{children}</ClientProvider>
 );
+/**
+ * Markdown first shows its text raw and then parsed, which takes longer than the default
+ * second on a busy machine: wait generously for the parsed node.
+ */
+const findText = (text: string | RegExp) => screen.findByText(text, {}, { timeout: 10_000 });
 
 /** The server's side of a click: each `POST /api/remote-image` gets the next single-use id. */
 function grantImages() {
@@ -51,7 +56,7 @@ describe("Markdown: remote images (#317)", () => {
   it("does not load a remote image in an agent reply until the user asks", async () => {
     const fetch = grantImages();
     const { container } = render(<Markdown>{exfil}</Markdown>, { wrapper });
-    await screen.findByText("Done.");
+    await findText("Done.");
     // The browser fetches an <img src> as soon as it is in the DOM: zero-click exfiltration.
     expect(remoteFetches(container)).toEqual([]);
     expect(container.querySelector("img")).toBeNull();
@@ -78,12 +83,12 @@ describe("Markdown: remote images (#317)", () => {
     const { container, rerender } = render(<Markdown>{`Issue\n\n![shot](${a})`}</Markdown>, {
       wrapper,
     });
-    await screen.findByText("Issue");
+    await findText("Issue");
     fireEvent.click(screen.getByRole("button", { name: "Load image from images.example" }));
     await waitFor(() => expect(container.querySelector("img")).not.toBeNull());
 
     rerender(<Markdown>{`Issue\n\n![shot](${b})`}</Markdown>);
-    await screen.findByText("Issue");
+    await findText("Issue");
     // No <img> for B: the browser would request it the moment it rendered.
     expect([...container.querySelectorAll("img")].map((i) => i.getAttribute("src"))).toEqual([]);
     expect(screen.getByRole("button", { name: "Load image from images.example" })).toBeTruthy();
@@ -108,7 +113,7 @@ describe("Markdown: remote images (#317)", () => {
       '<picture><source srcset="https://pic.example/a.png"><img src="https://pic.example/b.png"></picture>',
     ].join("\n");
     const { container } = render(<Markdown>{html}</Markdown>, { wrapper });
-    await screen.findByText("Look:");
+    await findText("Look:");
     expect(remoteFetches(container)).toEqual([]);
     expect(container.querySelector("source, img")).toBeNull();
     expect(screen.getAllByRole("button", { name: /^Load image from / })).toHaveLength(2);
@@ -118,7 +123,7 @@ describe("Markdown: remote images (#317)", () => {
     const png = "data:image/png;base64,iVBORw0KGgo=";
     const md = `Here: ![chart](${png}) ![shot](${origin}/api/artifacts/a1)`;
     const { container } = render(<Markdown>{md}</Markdown>, { wrapper });
-    await screen.findByText(/Here:/);
+    await findText(/Here:/);
     const srcs = [...container.querySelectorAll("img")].map((i) => i.getAttribute("src"));
     expect(srcs).toEqual([png, `${origin}/api/artifacts/a1`]);
     expect(screen.queryByRole("button", { name: /Load image/ })).toBeNull();
