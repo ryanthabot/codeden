@@ -39,7 +39,7 @@ import { automationRuns, checkpoints, inboxItems, items, sessions, turns } from 
 import { turnsOldestFirst } from "../../db/turn-order";
 import type { EventStore } from "../../events/store";
 import { notFound } from "../errors";
-import type { RoleFallback } from "../orchestration/role-fallback";
+import type { LimitWait, RoleFallback } from "../orchestration/role-fallback";
 import { ACTIVE_RUN_STATUSES, ACTIVE_SESSION_STATUSES } from "./conflicts";
 import type { ForkStart } from "./fork";
 import type { UnansweredStart } from "./unanswered-start";
@@ -85,6 +85,11 @@ export type StoredStartMeta = SessionStartMeta & {
    * its usage limit (`RoleFallback`): where the role goes back to, and when.
    */
   fallback?: RoleFallback | null;
+  /**
+   * A role's failed turn message waiting for every model's limit to reset (`RoleLimitSwitch`):
+   * a restart arms it again from here.
+   */
+  limitWait?: LimitWait | null;
   /** A fork's workspace plan (§9): prepared before any start until the worktree exists. */
   forkStart?: ForkStart | null;
   /**
@@ -209,6 +214,26 @@ export class SessionRepo {
   setStartMeta(id: string, change: (meta: StoredStartMeta | null) => StoredStartMeta): void {
     const meta = change(this.find(id)?.startMeta ?? null);
     this.db.update(sessions).set({ startMeta: meta }).where(eq(sessions.id, id)).run();
+  }
+
+  /** Current role sessions with a limit wait (`RoleLimitSwitch`), to arm again after a restart. */
+  limitWaits(): { session: Session; wait: LimitWait }[] {
+    const rows = this.db
+      .select()
+      .from(sessions)
+      .where(
+        and(
+          isNull(sessions.archivedAt),
+          sql`json_extract(${sessions.startMeta}, '$.limitWait') is not null`,
+        ),
+      )
+      .all();
+    const waits: { session: Session; wait: LimitWait }[] = [];
+    for (const row of rows) {
+      const wait = row.startMeta?.limitWait;
+      if (wait) waits.push({ session: rowToSession(row), wait });
+    }
+    return waits;
   }
 
   /** Public view of the start metadata. */
