@@ -374,6 +374,19 @@ export function rebasePrompt(item: FactoryItem, branch: string, why: string, ask
   ].join("\n");
 }
 
+/**
+ * The builder is asked to bring its worktree in line: the factory's audit runs there and only
+ * certifies a clean checkout at the PR head. `detail` is what the audit found (uncommitted
+ * changes, or another commit checked out).
+ */
+export function auditWorktreePrompt(item: FactoryItem, detail: string): string {
+  return [
+    `**Audit**: your pull request${item.pr ? ` #${item.pr.number}` : ""} is in verification, but the factory's audit can't certify the PR head: ${detail.charAt(0).toLowerCase()}${detail.slice(1)}.`,
+    "Commit and push what belongs to the pull request (call `create_pull_request` again to update it) and discard what doesn't, so your worktree is clean and checked out at the PR head. Then call `finish`.",
+    "Change nothing else. This doesn't count as a revise round; the merge checks run again on the new head.",
+  ].join("\n");
+}
+
 /** A review verdict that arrived after a revise round started: its findings join that round. */
 export function lateReviewPrompt(item: FactoryItem, verdict: ReviewVerdict): string {
   const unmet = verdict.criteria

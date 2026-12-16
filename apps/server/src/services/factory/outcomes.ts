@@ -137,6 +137,18 @@ export function markStuck(
   return next;
 }
 
+/** A local audit's result: a pass or fail for `head`, or pending while it can't certify it. */
+export interface AuditResult {
+  ok: boolean;
+  detail: string;
+  pending?: boolean;
+  /**
+   * The builder's own worktree is why it can't certify the head (uncommitted changes, or not
+   * checked out there): asking the builder to commit and push can fix it (`settleForAudit`).
+   */
+  worktree?: boolean;
+}
+
 /**
  * Run the project's audit command (security/dependency scan) in the builder's worktree. Like
  * the remote audit (`auditCommand`, `runner-audit.ts`), a result only counts for the PR head:
@@ -148,16 +160,18 @@ export async function runAudit(
   command: string,
   cwd: string,
   head: string,
-): Promise<{ ok: boolean; detail: string; pending?: boolean }> {
+): Promise<AuditResult> {
   const [cmd, ...args] = command.split(/\s+/).filter(Boolean);
   if (!cmd) return { ok: true, detail: "no audit command" };
   if (!head) return { ok: false, detail: "the PR head is unknown", pending: true };
   const before = await checkoutState(ctx, cwd, head);
-  if (before) return { ok: false, detail: before, pending: true };
+  if (before) return { ok: false, detail: before.detail, pending: true, worktree: before.worktree };
   try {
     const res = await ctx.exec(cmd, args, { cwd, timeoutMs: AUDIT_TIMEOUT_MS });
     const after = await checkoutState(ctx, cwd, head);
-    if (after) return { ok: false, detail: `${after} after the audit`, pending: true };
+    // The audit itself changed the worktree: that is the audit command's doing, not the
+    // builder's, so it isn't a reason to ask the builder to commit.
+    if (after) return { ok: false, detail: `${after.detail} after the audit`, pending: true };
     if (res.notFound) return { ok: false, detail: `${cmd} is not installed` };
     if (res.timedOut) return { ok: false, detail: "the audit timed out" };
     // Redacted before the 300-char cut: half a token no longer matches its format.
@@ -175,21 +189,28 @@ export async function runAudit(
 /**
  * Why the worktree can't certify `head`: it isn't checked out there, or it has uncommitted
  * changes. The same reading as the remote guard (`auditCommand`), run before and after the scan.
+ * `worktree` marks what the builder itself can fix by committing, pushing or checking out.
  */
 async function checkoutState(
   ctx: FactoryContext,
   cwd: string,
   head: string,
-): Promise<string | null> {
+): Promise<{ detail: string; worktree?: boolean } | null> {
   const rev = await ctx.exec("git", ["rev-parse", "--verify", "HEAD"], { cwd });
-  if (rev.notFound) return "git is not installed, so the audit can't be tied to the PR head";
+  if (rev.notFound)
+    return { detail: "git is not installed, so the audit can't be tied to the PR head" };
   const actual = rev.stdout.trim();
-  if (rev.code !== 0 || !actual) return "The builder's worktree is not a git checkout";
+  if (rev.code !== 0 || !actual) return { detail: "The builder's worktree is not a git checkout" };
   if (actual !== head)
-    return `The builder's worktree is at ${actual.slice(0, 12)}, not the PR head ${head.slice(0, 12)}`;
+    return {
+      detail: `The builder's worktree is at ${actual.slice(0, 12)}, not the PR head ${head.slice(0, 12)}`,
+      worktree: true,
+    };
   const status = await ctx.exec("git", ["status", "--porcelain", "--untracked-files=normal"], {
     cwd,
   });
-  if (status.code !== 0) return "The builder's worktree state could not be read";
-  return status.stdout.trim() ? "The builder's worktree has uncommitted changes" : null;
+  if (status.code !== 0) return { detail: "The builder's worktree state could not be read" };
+  return status.stdout.trim()
+    ? { detail: "The builder's worktree has uncommitted changes", worktree: true }
+    : null;
 }
