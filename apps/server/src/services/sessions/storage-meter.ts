@@ -133,6 +133,19 @@ export class StorageMeter {
       if (key === path || key.startsWith(prefix)) this.dirs.delete(key);
     }
   }
+  /** The total of the last measurement: what `blocked` judges the budget by. */
+  usedBytes() {
+    return this.total;
+  }
+  /**
+   * A workspace at `path` was released: take its measured size off the total now, instead of
+   * waiting for the next scan, so a sweep that frees several can see its own progress.
+   */
+  release(path: string) {
+    const freed = this.cache.get(path)?.size.bytes ?? 0;
+    this.invalidate(path);
+    this.total = Math.max(0, this.total - freed);
+  }
   /** Last known size for `path`. Schedules a background measurement when stale or missing. */
   size(path: string) {
     const cached = this.cache.get(path);

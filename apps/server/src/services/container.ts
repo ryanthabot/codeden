@@ -82,6 +82,9 @@ import { VoiceService } from "./voice/voice-service";
 import { WorkbenchService } from "./workbench/workbench-service";
 import { remoteWorkspaceFs, type WorkspaceFs, workspaceFsFor } from "./workspace-fs/workspace-fs";
 
+/** How long a start waits for a sweep it triggered before checking the budget again. */
+const START_SWEEP_WAIT_MS = 30_000;
+
 export interface ServicesOptions {
   db: Db;
   store: EventStore;
@@ -292,7 +295,12 @@ export function createServices(opts: ServicesOptions): AppServices {
     beforeAllocate: async () => {
       const policy = opts.settings.get().worktrees;
       if (!(await meter.blocked(policy))) return;
-      await worktreeCleanup.sweep();
+      // Sweep first, waiting for one already running (a start and the timer share it) but not
+      // forever: a stuck removal must not hold the start, which is queued and retried anyway.
+      await Promise.race([
+        worktreeCleanup.sweep(),
+        new Promise((resolve) => setTimeout(resolve, START_SWEEP_WAIT_MS).unref()),
+      ]);
       await meter.refresh();
       const reason = await meter.blocked(policy);
       if (reason)

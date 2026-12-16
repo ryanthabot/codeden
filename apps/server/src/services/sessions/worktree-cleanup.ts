@@ -18,7 +18,7 @@ import { type RunnerDeps, runnerErrorCode, runnerForSession } from "../runner-po
 import { archivedRoleRefusal, isArchivedRoleSession } from "./archived-role";
 import { folderKey, type SessionRepo } from "./repo";
 import { StorageService } from "./storage";
-import { StorageMeter } from "./storage-meter";
+import { GiB, StorageMeter } from "./storage-meter";
 
 export interface WorktreeCleanupDeps extends RunnerDeps {
   repo: SessionRepo;
@@ -130,13 +130,60 @@ function retentionRank(s: Session): number {
   return ["completed", "stopped", "failed", "interrupted"].includes(s.status) ? 1 : 2;
 }
 
+/** The budget counts as tight at this fraction of it. */
+export const PRESSURE_AT = 0.8;
+/** Under pressure, releases continue until the total is back to this fraction. */
+export const PRESSURE_TARGET = 0.5;
+
+/**
+ * What a pressure release judges first, least valuable first: merged work (0), then a branch
+ * with a pull request, so pushed work (1), then a session that ended with unmerged work (2),
+ * then one still open but idle (3). Running and waiting sessions never get here.
+ */
+export function pressureRank(s: Session): number {
+  if (s.pr?.state === "merged") return 0;
+  if (s.pr) return 1;
+  if (s.archivedAt || ["completed", "stopped", "failed", "interrupted"].includes(s.status))
+    return 2;
+  return 3;
+}
+
+/**
+ * Worktrees a sweep may release under budget pressure, least valuable first: merged work, then
+ * pushed branches, then ended sessions with unmerged work, then idle ones, oldest first inside
+ * a class. One per folder, never one in use, pinned, being released or protected.
+ */
+export function pressureOrder(
+  sessions: readonly Session[],
+  protectedBy: (s: Session) => string | null,
+): Session[] {
+  const byFolder = new Map<string, Session>();
+  for (const s of sessions) {
+    if (!s.worktreePath || s.worktreeRemovedAt) continue;
+    if (s.workspace?.backend && s.workspace.backend !== "local") continue;
+    if (s.workspace?.owner && s.workspace.owner !== s.id) continue;
+    if (IN_USE.has(s.status) || s.workspace?.pinned || s.workspace?.releasing) continue;
+    if (protectedBy(s)) continue;
+    const key = folderKey(s.worktreePath);
+    const other = byFolder.get(key);
+    if (!other || pressureRank(s) < pressureRank(other)) byFolder.set(key, s);
+  }
+  return [...byFolder.values()].sort(
+    (a, b) =>
+      pressureRank(a) - pressureRank(b) ||
+      a.updatedAt.localeCompare(b.updatedAt) ||
+      a.createdAt.localeCompare(b.createdAt),
+  );
+}
+
 /**
  * Reserve, inspect and journal a release before asking the runner to remove the checkout.
  */
 export class WorktreeCleanup {
   private timer: NodeJS.Timeout | undefined;
   private unsubscribe: (() => void) | undefined;
-  private sweeping = false;
+  /** The sweep running now, shared by everyone who asks meanwhile: a start waits for it. */
+  private sweepRun: Promise<string[]> | undefined;
   /** Archived sessions whose user chose to discard uncommitted changes, until removed. */
   private readonly forced = new Set<string>();
   /** Worktrees kept for unsaved work this process already inspected: not inspected again each sweep. */
@@ -429,7 +476,7 @@ export class WorktreeCleanup {
       worktreeRemovedAt: this.now().toISOString(),
       workspace: { ...s.workspace, releasing: false },
     }));
-    this.storage.meter.invalidate(session.worktreePath);
+    this.storage.meter.release(session.worktreePath);
     this.forced.delete(id);
     this.clearFailure(id);
     this.deps.log?.(`worktree cleanup: removed ${session.worktreePath}`);
@@ -464,12 +511,22 @@ export class WorktreeCleanup {
       }));
   }
   async sweep(): Promise<string[]> {
-    if (this.sweeping) return [];
-    this.sweeping = true;
+    // A sweep already running is shared, not skipped: a start under pressure waits for it
+    // (and for the releases it makes) instead of giving up on a stale total.
+    this.sweepRun ??= this.runSweep().finally(() => {
+      this.sweepRun = undefined;
+    });
+    return this.sweepRun;
+  }
+
+  private async runSweep(): Promise<string[]> {
     const removed: string[] = [];
     try {
       const now = this.now();
       const settings = this.deps.settings().worktrees;
+      // Judge pressure by a fresh total, and keep it current through the releases below:
+      // each removal takes its measured size off it (`StorageMeter.release`).
+      if (this.deps.home) await this.storage.meter.refresh();
       for (const s of this.deps.repo.workspaceSessions()) {
         if ((s.workspace?.owner && s.workspace.owner !== s.id) || this.deps.repo.moving(s.id))
           continue;
@@ -520,12 +577,36 @@ export class WorktreeCleanup {
           const result = await this.removeWorktree(session.id, { force: false });
           if (result.status === "removed") removed.push(session.id);
         }
+        removed.push(...(await this.releaseUnderPressure(settings)));
       }
-      if (this.deps.home) await this.storage.meter.refresh();
     } catch (error) {
       this.deps.log?.(`worktree cleanup failed: ${errorMessage(error)}`);
-    } finally {
-      this.sweeping = false;
+    }
+    return removed;
+  }
+
+  /**
+   * When the budget is nearly full (or already blocks a start), release the least valuable
+   * worktrees until it is back to half of it: merged work first, then pushed branches, then
+   * ended sessions, oldest first. Idle open sessions only go once the budget is actually
+   * reached. A dirty worktree is kept by the runner's inspection, and the sweep moves on.
+   */
+  private async releaseUnderPressure(policy: Settings["worktrees"]): Promise<string[]> {
+    const meter = this.storage.meter;
+    const budget = policy.budgetGiB * GiB;
+    const used = meter.usedBytes();
+    if (used < budget * PRESSURE_AT && !(await meter.blocked(policy))) return [];
+    const target = budget * PRESSURE_TARGET;
+    const hard = used >= budget;
+    const removed: string[] = [];
+    const candidates = pressureOrder(this.deps.repo.withWorktrees(), (s) =>
+      this.keptChanges.has(s.id) ? "Unsaved changes" : this.protectedBy(s),
+    );
+    for (const session of candidates) {
+      if (meter.usedBytes() <= target) break;
+      if (!hard && pressureRank(session) >= 3) break;
+      const result = await this.removeWorktree(session.id, { force: false });
+      if (result.status === "removed") removed.push(session.id);
     }
     return removed;
   }
