@@ -21,6 +21,7 @@ import { lateReviewPrompt } from "./prompts";
 import { trackedHead } from "./rebase";
 import { ownershipAfterRetry } from "./rebuild";
 import { approveRecheck, recheckOf, recheckSentFor, withoutRecheck } from "./recheck";
+import { redactDetail, redactVerdict } from "./redact";
 import { resumeReview } from "./rereview";
 import { environmentBlocked, environmentOnly, withoutStrikes } from "./review-environment";
 import { unlinkedBuilderPr } from "./spec-early-pr";
@@ -212,10 +213,12 @@ export function dismiss(
   }
   const who = by === "user" ? "you" : "the PM";
   const why = item.reason ? ` (it had stopped: ${item.reason})` : "";
+  // The reason is agent text that reaches the item view and the digest: redacted once, here.
+  const given = req.reason ? redactDetail(req.reason) : undefined;
   const dismissed = ctx.store.updateItem(item.id, (i) => ({
     ...i,
     stage: "rejected",
-    reason: req.reason ? `Dismissed by ${who}: ${req.reason}` : `Dismissed by ${who}${why}`,
+    reason: given ? `Dismissed by ${who}: ${given}` : `Dismissed by ${who}${why}`,
     failureKind: null,
     note: null,
     finishedAt: i.finishedAt ?? ctx.now().toISOString(),
@@ -252,7 +255,9 @@ export function submitReview(
   if (verdict.verdict === "approve" && verdict.security.concerns.length > 0) {
     throw badRequest(APPROVE_WITH_CONCERNS, "approve_with_concerns");
   }
-  return { ...settleVerdict(ctx, item, verdict), item };
+  // Redacted once, here, before it is stored or forwarded: every reader of the verdict (the
+  // panel, the revise and integration prompts, the follow-up issues) gets the safe text.
+  return { ...settleVerdict(ctx, item, redactVerdict(verdict)), item };
 }
 
 /** The reviewer's answer, with what became of its lessons (`keepLessons`). */

@@ -4,6 +4,7 @@ import {
   type FactorySpecDecisionRequest,
   type Project,
   type Session,
+  SPEC_FEEDBACK_MAX,
   type SpecApproval,
   specHeld,
 } from "@codeden/contracts";
@@ -11,6 +12,7 @@ import { conflict, errorMessage, notFound } from "../errors";
 import { type FactoryContext, raiseInbox } from "./context";
 import { implementStep } from "./prompts";
 import { specRevisionStep } from "./prompts-spec";
+import { redactDetail } from "./redact";
 import { isBusy } from "./sessions";
 import { claimSlot } from "./slots";
 import { builderOpenPr, holdEarlyPr } from "./spec-early-pr";
@@ -171,18 +173,21 @@ export async function decideSpec(
     await comment(ctx, item, "**CodeDen software factory**: spec approved.\n\nNext: Implement.");
     return updated;
   }
+  // A person's feedback is person text that reaches the item and the public issue, so it is
+  // redacted once, here, before it is stored or quoted (as an agent's reports are).
+  const feedback = redactDetail(req.feedback).trim().slice(0, SPEC_FEEDBACK_MAX);
   const updated = ctx.store.updateItem(item.id, (i) => ({
     ...i,
     specApproval: {
       ...decided,
       state: "changes_requested",
-      feedback: req.feedback,
+      feedback,
       rounds: spec.rounds + 1,
     },
     note: "Changes requested to the spec: the builder revises it",
   }));
   closeSpecInbox(ctx, item.id, "Changes requested");
-  const quoted = req.feedback
+  const quoted = feedback
     .split("\n")
     .map((l) => `> ${l}`)
     .join("\n");

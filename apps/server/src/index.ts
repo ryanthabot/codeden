@@ -36,5 +36,10 @@ export {
 export { type InstallAppOptions, installAppVersion } from "./services/updates/installer";
 export { type UpdateResult, writeUpdateResult } from "./services/updates/last-result";
 export { fetchLatestVersion, updateRegistry } from "./services/updates/registry";
-export { type SelfUpdateHost, UpdateService } from "./services/updates/service";
+export {
+  FORK_UPDATE_MESSAGE,
+  NPM_UPDATES_DISABLED_IN_FORK,
+  type SelfUpdateHost,
+  UpdateService,
+} from "./services/updates/service";
 export { ensureInstallToken, generateToken } from "./token";

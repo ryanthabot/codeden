@@ -272,6 +272,14 @@ const SCRIPTS = {
     emit("session.retry.scheduled", { sessionID: sid, assistantMessageID: msg, attempt: 1, at: Date.now(), error: { type: "provider.overloaded", message: "Overloaded" } });
     say(sid, msg, "Recovered.");
   },
+  async endpoint(sid, msg) {
+    for (let attempt = 1; attempt <= 10; attempt++) {
+      if (running.get(sid)?.interrupted) throw Object.assign(new Error("interrupted"), { interrupted: true });
+      emit("session.retry.scheduled", { sessionID: sid, assistantMessageID: msg, attempt, at: Date.now(), error: { type: "server_error", message: "Upstream request failed: Endpoint is unavailable." } });
+      await sleep(20);
+    }
+    say(sid, msg, "Recovered.");
+  },
   async crash() {
     setTimeout(() => process.exit(3), 30);
     await sleep(1000);

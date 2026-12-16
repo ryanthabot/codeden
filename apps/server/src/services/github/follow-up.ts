@@ -5,6 +5,7 @@ import { type RunnerDeps, runnerErrorCode, runnerForSession } from "../runner-po
 import type { SessionRepo } from "../sessions/repo";
 import type { GithubClient } from "./client";
 import { commentOnIssue } from "./issues";
+import { sessionLabel } from "./session-label";
 
 export interface FollowUpDeps extends RunnerDeps {
   client: GithubClient;
@@ -89,7 +90,7 @@ export class PrFollowUp {
     if (!repo) return;
     const issues = new Set(pr.linkedIssues);
     if (session.issue) issues.add(session.issue.number);
-    const label = session.title ? `${session.title} (\`${session.id}\`)` : `\`${session.id}\``;
+    const label = sessionLabel(session);
     for (const number of issues) {
       await commentOnIssue(
         { client: this.deps.client },

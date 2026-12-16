@@ -13,6 +13,8 @@ import {
 } from "@codeden/contracts";
 import { conflict, errorMessage, notFound } from "../errors";
 import type { FactoryContext } from "./context";
+import { recoverable } from "./infra-failures";
+import { redactDetail } from "./redact";
 import { ACTIVE_STAGES, WAITING_STAGES } from "./store";
 
 /**
@@ -50,7 +52,8 @@ export function settleHolds(
 
 /**
  * The issues the loop skips for their hold, oldest first, for the factory view: an issue whose
- * item waits in the queue (parked), and every other labelled issue that has no item — including
+ * item waits in the queue (parked) or is failed for a reason outside its code (the loop would put
+ * it back but for the hold), and every other labelled issue that has no item — including
  * one intake would never take in on its own (opened before the factory was switched on), since
  * `intake.ts` refuses every labelled issue and hiding it would hide work the loop is refusing.
  * `items` are the project's items, newest first; an issue whose work is under way or done isn't
@@ -77,8 +80,9 @@ export function heldIssues(
     .flatMap((issue) => {
       const item = byIssue.get(issue.number);
       const hold = records.get(issue.number);
-      // Held work under way or done is listed with the rest of it, not here.
-      if (item && !WAITING_STAGES.includes(item.stage)) return [];
+      // Held work under way or done is listed with the rest of it, not here. A failed item the
+      // loop would put back (`recoverable`) is parked by the hold, so it is.
+      if (item && !WAITING_STAGES.includes(item.stage) && !recoverable(item)) return [];
       return [
         {
           issue: { number: issue.number, url: issue.url, title: issue.title },
@@ -107,22 +111,25 @@ export async function holdIssue(
     throw conflict(`Issue #${issue.number} is closed: there is nothing to hold`, "issue_closed");
   }
   await ctx.github.labelIssue(projectId, issue.number, [FACTORY_HOLD_LABEL]);
+  // The reason is agent text that reaches the loop's record and the public issue, so it is
+  // redacted once, here, before either (as every other factory text path is).
+  const reason = req.reason ? redactDetail(req.reason) : undefined;
   const record: FactoryHold = {
     issueNumber: issue.number,
-    reason: req.reason ?? null,
+    reason: reason ?? null,
     by,
     at: ctx.now().toISOString(),
   };
   const loop = ctx.store.loopOrNew(projectId, ctx.now());
   const others = loop.holds.filter((h) => h.issueNumber !== issue.number);
   ctx.store.saveLoop({ ...loop, holds: [...others, record] });
-  if (req.reason) {
+  if (reason) {
     await comment(
       ctx,
       projectId,
       issue.number,
       `held out of the factory loop by ${byWhom(by)}`,
-      req.reason,
+      reason,
     );
   }
   const item = itemOf(ctx, projectId, issue.number);
@@ -163,14 +170,16 @@ export async function releaseIssue(
     });
   }
   const parked = item && WAITING_STAGES.includes(item.stage) ? item : null;
-  const released = parked && req.reason ? noteRelease(ctx, parked, by, req.reason) : item;
-  if (req.reason) {
+  // Redacted once, before the item's note and the issue comment (see holdIssue).
+  const reason = req.reason ? redactDetail(req.reason) : undefined;
+  const released = parked && reason ? noteRelease(ctx, parked, by, reason) : item;
+  if (reason) {
     await comment(
       ctx,
       projectId,
       issue.number,
       `released back into the factory loop by ${byWhom(by)}`,
-      req.reason,
+      reason,
     );
   }
   return {
@@ -216,6 +225,9 @@ function heldMessage(number: number, item: FactoryItem | undefined): string {
   }
   if (ACTIVE_STAGES.includes(item.stage)) {
     return `Held, but #${number} is already in progress (${item.stage}), so it carries on. To stop it, call stop_session on its session with a reason: that is recorded as your stop, not a failure.`;
+  }
+  if (recoverable(item)) {
+    return `Held: #${number} is failed, and the factory won't run it again until it is released.`;
   }
   return `Held: #${number} is ${item.stage}; if it runs again, it waits in the queue until it is released.`;
 }

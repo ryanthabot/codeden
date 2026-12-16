@@ -1,15 +1,23 @@
 /**
- * Self-update end to end (§16) against a local fake registry serving the current build
- * relabelled as a newer version: check -> install with real npm -> current.json -> the launcher
- * of the published-style copy loads the new version, which reports its version.
+ * FORK-ONLY (#45): self-update is disabled in this fork. Against a local fake registry
+ * serving the current build relabelled as a newer version, the server's update service
+ * and `codeden update` must never ask the registry, never run an npm install and never
+ * point `current.json` at the "new" version. The launcher fallback for a broken pinned
+ * version (already installed under `<home>/app`) still works.
  *
  * Needs `apps/cli/dist` (`pnpm build`); skipped without it unless CODEDEN_REQUIRE_CLI_DIST=1.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listInstalled, readPointer, UpdateService } from "@codeden/server";
+import {
+  FORK_UPDATE_MESSAGE,
+  listInstalled,
+  readPointer,
+  UpdateService,
+  writePointer,
+} from "@codeden/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CLI_ROOT, type FakeRegistry, packCli, startFakeRegistry } from "./support/fake-registry";
 import { installPublishedCopy } from "./support/published-install";
@@ -76,11 +84,12 @@ describe.skipIf(!built)("self-update with a fake registry (§16)", () => {
     rmSync(base, { recursive: true, force: true, maxRetries: 3 });
   });
 
-  it("checks, installs side by side, switches and reports the new version", async () => {
+  it("never asks the fake registry, never installs, and `codeden update` refuses", async () => {
     const restarts: Array<string | null> = [];
+    let installs = 0;
     const updates = new UpdateService({
       home,
-      mode: () => "notify",
+      mode: () => "auto",
       registry: registry.url,
       current,
       host: {
@@ -89,35 +98,49 @@ describe.skipIf(!built)("self-update with a fake registry (§16)", () => {
         launcherVersion: current,
         restart: ({ version }) => restarts.push(version),
       },
+      install: async () => {
+        installs++;
+      },
     });
     const checked = await updates.status({ refresh: true });
-    expect(checked).toMatchObject({ current, latest: NEXT, updateAvailable: true, error: null });
+    expect(checked).toMatchObject({
+      current,
+      latest: null,
+      updateAvailable: false,
+      enabled: false,
+      error: null,
+      command: FORK_UPDATE_MESSAGE,
+    });
+    expect(() => updates.install()).toThrow(/npm updates are disabled in this fork/);
+    updates.start();
+    updates.stop();
+    expect(installs).toBe(0);
+    expect(restarts).toEqual([]);
+    expect(readPointer(home)).toBeNull();
+    expect(listInstalled(home)).toEqual([]);
+    expect(registry.requests).not.toContain("GET /-/package/codeden/dist-tags");
 
-    updates.install();
-    const deadline = Date.now() + 240_000;
-    while (restarts.length === 0 && updates.snapshot().state !== "failed") {
-      if (Date.now() > deadline) throw new Error("install timed out");
-      await new Promise((r) => setTimeout(r, 250));
-    }
-    expect(updates.snapshot().installError).toBeNull();
-    expect(restarts).toEqual([NEXT]);
-    expect(readPointer(home)).toMatchObject({ version: NEXT, previous: current });
-    expect(listInstalled(home)).toEqual([{ version: NEXT, current: true, valid: true }]);
-    expect(registry.requests).toContain("GET /-/package/codeden/dist-tags");
-
-    // The published-style copy's launcher now loads the installed version in-process.
-    expect(run(["--version"])).toBe(NEXT);
-    expect(run(["--version"], { CODEDEN_NO_SWITCH: "1" })).toBe(current);
-    // doctor exits non-zero without an agent CLI installed (CI); only its rows matter here.
-    const doctor = spawnSync(process.execPath, [entry, "doctor", "--home", home], {
+    // The CLI's own update command (no server running) refuses before any registry
+    // ask, even with the registry pointed at the fake one.
+    const cli = spawnSync(process.execPath, [entry, "update", "--home", home], {
+      env: { ...process.env, CODEDEN_HOME: "", CODEDEN_UPDATE_REGISTRY: registry.url },
       encoding: "utf8",
     });
-    expect(doctor.stdout, doctor.stderr).toContain(`Installed versions   ${NEXT} (current)`);
+    expect(cli.status).toBe(1);
+    expect(`${cli.stdout}${cli.stderr}`).toContain("npm updates are disabled in this fork");
+    expect(installs).toBe(0);
+    expect(readPointer(home)).toBeNull();
+    expect(registry.requests).not.toContain("GET /-/package/codeden/dist-tags");
+    expect(registry.requests.filter((r) => r.includes("/codeden"))).toEqual([]);
   }, 300_000);
 
-  it("falls back to the launched copy when the pinned version is broken", () => {
+  it("falls back to the launched copy when a pinned, already-installed version is broken", () => {
+    // Laid out by hand (no npm install): the launcher still serves versions already
+    // installed under `<home>/app`, and refuses a broken pin.
     const pkg = join(home, "app", NEXT, "node_modules", "codeden", "package.json");
+    mkdirSync(join(home, "app", NEXT, "node_modules", "codeden"), { recursive: true });
     writeFileSync(pkg, JSON.stringify({ name: "codeden", version: "0.0.1" }));
+    writePointer(home, NEXT, current);
     const out = execFileSync(process.execPath, [entry, "--version", "--home", home], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],

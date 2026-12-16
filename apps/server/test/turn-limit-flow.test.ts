@@ -181,6 +181,43 @@ describe("one shared turn limit across projects (issue #4)", () => {
     expect(starts).toBe(1);
   });
 
+  it("drops a turn refused with reject from the line at once (issue #149)", async () => {
+    turnLimit = 2;
+    // Two turns of project-1 take the whole limit of 2.
+    const first = env.addSession({ status: "starting", projectId: env.githubProject.id });
+    const second = env.addSession({ status: "starting", projectId: env.githubProject.id });
+    await launcher.launch(first.id, { input: input("one"), workspace: { mode: "worktree" } });
+    await launcher.launch(second.id, { input: input("two"), workspace: { mode: "worktree" } });
+    expect(starts).toBe(2);
+    expect(slots.waitingIds()).toEqual([]);
+
+    // A message of project-2 is refused for a turn and not queued: its caller asked to reject.
+    const other = env.addSession({
+      status: "idle",
+      projectId: env.localProject.id,
+      cwd: join(env.dir, "other"),
+      worktreePath: null,
+    });
+    await expect(
+      sessions.send(other.id, { input: input("three"), whenBusy: "reject" }),
+    ).rejects.toThrow(/turn/i);
+    expect(sessions.hasOutbox(other.id)).toBe(false);
+
+    // Nothing will retry that turn: it must not keep a place in the line, where it would cap
+    // other projects at half the limit until the next slot release.
+    expect(slots.waitingIds()).not.toContain(other.id);
+
+    // Without reject the same refusal keeps the message queued for a turn, and a freed slot
+    // delivers it.
+    const queued = await sessions.send(other.id, { input: input("four"), whenBusy: "queue" });
+    expect(queued.status).toBe("queued");
+    expect(sessions.hasOutbox(other.id)).toBe(true);
+    expect(env.repo.get(other.id).workspace?.waiting?.code).toBe("turn");
+    env.repo.update(first.id, (s) => ({ ...s, status: "idle" }));
+    await waitUntil(() => sends === 1 || undefined);
+    expect(sessions.hasOutbox(other.id)).toBe(false);
+  });
+
   it("drops a refused turn from the line once its project is archived", async () => {
     turnLimit = 2;
     // Two turns of project-1 take the whole limit of 2.
