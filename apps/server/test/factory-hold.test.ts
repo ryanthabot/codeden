@@ -1,5 +1,6 @@
 import type { FactoryHoldResult } from "@codeden/contracts";
 import { afterEach, describe, expect, it } from "vitest";
+import { BUILDER_FAILED_REASON } from "../src/services/factory/turn-race";
 import { createFactoryEnv, type FactoryEnv } from "./support/factory-env";
 import { factorySteps } from "./support/factory-steps";
 
@@ -77,6 +78,62 @@ describe("a held issue's failed item (#200)", () => {
     const { id } = await failedItem();
     await tick();
     expect(item(id).stage).toBe("verifying");
+  });
+});
+
+describe("a held issue's turn-race failure (#240)", () => {
+  /**
+   * An item whose builder was marked failed by a message racing its turn, held. `busyBuilder`
+   * keeps the builder in its turn: the recovery then only puts the item back to building.
+   */
+  async function turnRaceItem(opts: { busyBuilder?: boolean } = {}) {
+    env = createFactoryEnv();
+    await enable();
+    const issue = env.gh.openIssue({
+      projectId: env.project.id,
+      title: "Held work",
+      author: "codeden",
+    });
+    const created = backlogItem("Held work", issue.number);
+    await tick();
+    const builder = item(created.id).builderSessionId as string;
+    if (!opts.busyBuilder) await env.setStatus(builder, "failed");
+    env.inbox.raiseRunFailed(
+      env.repo.get(builder),
+      "turn",
+      "A turn is already running for this session",
+    );
+    env.factory.data.updateItem(created.id, (i) => ({
+      ...i,
+      stage: "failed",
+      failureKind: "infrastructure",
+      reason: BUILDER_FAILED_REASON,
+      finishedAt: new Date().toISOString(),
+    }));
+    await env.factory.hold(env.project.id, { issueNumber: issue.number, reason: "parked" }, "user");
+    return { id: created.id, builder };
+  }
+
+  it("isn't put back to building while held", async () => {
+    const { id } = await turnRaceItem({ busyBuilder: true });
+    await tick();
+    expect(item(id).stage).toBe("failed");
+  });
+
+  it("isn't told to carry on while held", async () => {
+    const { id, builder } = await turnRaceItem();
+    await tick();
+    expect(env.messages.filter((m) => m.sessionId === builder)).toEqual([]);
+    expect(item(id).stage).toBe("failed");
+    // Released, the next tick resumes it as before.
+    await env.factory.release(
+      env.project.id,
+      { issueNumber: item(id).issue?.number as number },
+      "user",
+    );
+    await tick();
+    expect(env.messages.filter((m) => m.sessionId === builder)).not.toEqual([]);
+    expect(item(id).stage).toBe("building");
   });
 });
 
