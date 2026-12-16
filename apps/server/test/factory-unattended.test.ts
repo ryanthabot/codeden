@@ -390,23 +390,15 @@ describe("decision inbox items", () => {
     expect(env.inbox.get(inboxItemId).status).toBe("resolved");
   });
 
-  it("settles a decision older than the inbox list's newest 1000 items (#270)", async () => {
-    env = createFactoryEnv();
-    const { inboxItemId } = env.factory.recordDecision(
-      { id: "s1", projectId: env.project.id } as Session,
-      {
-        question: "Migrate the stack first?",
-        decision: "Migrate first",
-        reasoning: "The vision asks for the new stack",
-        needsHuman: false,
-      },
-    );
-    // A busy factory keeps many newer items: the capped list only sees the newest 1000.
-    const at = Date.now();
+  /**
+   * A busy factory's inbox: `n` open filler items, each newer than `after`, so they fill the
+   * inbox list's newest 1000 rows ahead of whatever came before.
+   */
+  const fillInbox = (env: FactoryEnv, n: number, after: number): void => {
     const projectId = env.project.id;
-    const filler = (i: number): InboxItem => {
-      const stamp = new Date(at + (i + 1) * 1000).toISOString();
-      return {
+    for (let i = 0; i < n; i++) {
+      const stamp = new Date(after + (i + 1) * 1000).toISOString();
+      env.inbox.put({
         id: `inbox:filler:${i}`,
         kind: "message",
         status: "open",
@@ -426,14 +418,51 @@ describe("decision inbox items", () => {
         updatedAt: stamp,
         resolvedAt: null,
         resolution: null,
-      };
-    };
-    for (let i = 0; i < 1000; i++) env.inbox.put(filler(i));
+      });
+    }
+  };
+
+  it("settles a decision older than the inbox list's newest 1000 items (#270)", async () => {
+    env = createFactoryEnv();
+    const { inboxItemId } = env.factory.recordDecision(
+      { id: "s1", projectId: env.project.id } as Session,
+      {
+        question: "Migrate the stack first?",
+        decision: "Migrate first",
+        reasoning: "The vision asks for the new stack",
+        needsHuman: false,
+      },
+    );
+    // A busy factory keeps many newer items: the capped list only sees the newest 1000.
+    fillInbox(env, 1000, Date.now());
     // The badge counts every open item, not just the newest 1000.
-    expect(env.inbox.counts()).toMatchObject({ open: 1001, byProject: { [projectId]: 1001 } });
+    expect(env.inbox.counts()).toMatchObject({
+      open: 1001,
+      byProject: { [env.project.id]: 1001 },
+    });
     const digest = await env.factory.digestNow(env.project.id);
     expect(env.inbox.get(inboxItemId).status).toBe("resolved");
     expect(digest.decisions.map((d) => d.inboxItemId)).toContain(inboxItemId);
+  });
+
+  it("lists a flagged decision older than the inbox list's newest 1000 items as waiting (#287)", async () => {
+    env = createFactoryEnv();
+    const { inboxItemId } = env.factory.recordDecision(
+      { id: "s1", projectId: env.project.id } as Session,
+      {
+        question: "Deploy the new stack?",
+        decision: "Skipped the deploy",
+        reasoning: "It is irreversible outside the code",
+        needsHuman: true,
+      },
+    );
+    fillInbox(env, 1000, Date.now());
+    const digest = await env.factory.digestNow(env.project.id);
+    // Reported under the day's decisions and listed as waiting, past the cap.
+    expect(digest.decisions.map((d) => d.inboxItemId)).toContain(inboxItemId);
+    expect(digest.waiting.map((w) => w.inboxItemId)).toContain(inboxItemId);
+    // Flagged: it stays open until a person handles it.
+    expect(env.inbox.get(inboxItemId).status).toBe("open");
   });
 
   it("keeps a flagged decision open until a person handles it", async () => {
