@@ -18,7 +18,7 @@ import {
   type RuntimeResponse,
   type Session,
 } from "@codeden/contracts";
-import { and, count, desc, eq, inArray, not, type SQL, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, like, not, type SQL, sql } from "drizzle-orm";
 import type { Db } from "../db/client";
 import { rowToInbox } from "../db/rows";
 import { inboxItems } from "../db/schema";
@@ -45,27 +45,38 @@ export class InboxService {
     return this.newest(matching(query), 1000);
   }
 
-  /** The newest `limit` items `where` matches. */
-  private newest(where: SQL | undefined, limit: number): InboxItem[] {
-    return this.db
-      .select()
-      .from(inboxItems)
-      .where(where)
-      .orderBy(desc(inboxItems.createdAt))
-      .limit(limit)
-      .all()
-      .map(rowToInbox);
+  /**
+   * Everything `query` matches, newest first: like `list` but without the inbox's 1000-row cap.
+   * For the server's own sweeps that must see every matching item (the digest's decisions,
+   * #270), not the inbox API, whose cap keeps a huge inbox cheap to render.
+   */
+  listAll(query: InboxQuery = {}): InboxItem[] {
+    return this.newest(matching(query), null);
   }
 
+  /** The newest `limit` items `where` matches; every one of them when `limit` is null. */
+  private newest(where: SQL | undefined, limit: number | null): InboxItem[] {
+    const rows = this.db.select().from(inboxItems).where(where).orderBy(desc(inboxItems.createdAt));
+    return (limit === null ? rows : rows.limit(limit)).all().map(rowToInbox);
+  }
+
+  /** Open items by project and kind, counted in SQL so a busy inbox isn't cut at the list's cap. */
   counts(): InboxCounts {
-    const open = this.list();
-    const byProject: Record<string, number> = {};
-    const byKind: InboxCounts["byKind"] = {};
-    for (const item of open) {
-      if (item.projectId) byProject[item.projectId] = (byProject[item.projectId] ?? 0) + 1;
-      byKind[item.kind] = (byKind[item.kind] ?? 0) + 1;
+    const rows = this.db
+      .select({ projectId: inboxItems.projectId, kind: inboxItems.kind, n: count() })
+      .from(inboxItems)
+      .where(eq(inboxItems.status, "open"))
+      .groupBy(inboxItems.projectId, inboxItems.kind)
+      .all();
+    const counts: InboxCounts = { open: 0, byProject: {}, byKind: {} };
+    for (const row of rows) {
+      const kind = row.kind as InboxItemKind;
+      counts.open += row.n;
+      if (row.projectId)
+        counts.byProject[row.projectId] = (counts.byProject[row.projectId] ?? 0) + row.n;
+      counts.byKind[kind] = (counts.byKind[kind] ?? 0) + row.n;
     }
-    return { open: open.length, byProject, byKind };
+    return counts;
   }
 
   get(id: string): InboxItem {
@@ -251,15 +262,23 @@ interface BulkScope {
 }
 
 /**
- * Items with `query`'s status (open when not given), project and session, of one of `kinds` when
- * given. Every condition runs in SQL, before any limit, so older matching items aren't crowded
- * out by newer items that don't match.
+ * An inbox query plus filters only the server's own sweeps use: `kinds` (a bulk dismiss) and
+ * `idPrefix` (the digest's decision items). Neither crosses a boundary.
  */
-function matching(query: ListInboxQuery & { kinds?: readonly InboxItemKind[] }): SQL | undefined {
+type InboxQuery = ListInboxQuery & { kinds?: readonly InboxItemKind[]; idPrefix?: string };
+
+/**
+ * Items with `query`'s status (open when not given), project and session, of one of `kinds` and
+ * starting with `idPrefix` when given. Every condition runs in SQL, before any limit, so older
+ * matching items aren't crowded out by newer items that don't match.
+ */
+function matching(query: InboxQuery): SQL | undefined {
   const conditions: SQL[] = [eq(inboxItems.status, query.status ?? "open")];
   if (query.projectId) conditions.push(eq(inboxItems.projectId, query.projectId));
   if (query.sessionId) conditions.push(eq(inboxItems.sessionId, query.sessionId));
   if (query.kinds) conditions.push(inArray(inboxItems.kind, [...query.kinds]));
+  // A plain id prefix: the callers' constants hold no LIKE wildcards.
+  if (query.idPrefix) conditions.push(like(inboxItems.id, `${query.idPrefix}%`));
   return and(...conditions);
 }
 

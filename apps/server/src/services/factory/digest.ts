@@ -42,6 +42,17 @@ export async function writeDigest(
 ): Promise<FactoryDigest> {
   const all = ctx.store.items(project.id);
   const items = all.filter((i) => localDay(new Date(i.updatedAt)) === day);
+  // The inbox list is capped at its newest 1000 rows: decisions are read on their own so an
+  // older open one is never left out of the digest or its sweep (#270).
+  const openDecisions = inbox.listAll({
+    projectId: project.id,
+    idPrefix: DECISION_INBOX_PREFIX,
+  });
+  const settledDecisions = inbox.listAll({
+    projectId: project.id,
+    status: "resolved",
+    idPrefix: DECISION_INBOX_PREFIX,
+  });
   const digest = buildDigest({
     projectId: project.id,
     projectName: project.name,
@@ -50,6 +61,7 @@ export async function writeDigest(
     needsYou: needsYouItems(ctx, project.id),
     inbox: inbox.list({ projectId: project.id }),
     settled: inbox.list({ projectId: project.id, status: "resolved" }),
+    decisions: [...openDecisions, ...settledDecisions],
     // The whole day, a reset of its budget (`budgetReset`) or not.
     spend: daySpend(ctx, project.id, day, project.factoryLimits),
     limits: project.factoryLimits,
@@ -83,8 +95,8 @@ export async function writeDigest(
   // Reported decisions leave the inbox: the digest is where they are reviewed, and a flagged
   // one stays open until a person settles it. Earlier days' leftovers go too, so none stays.
   let settled = 0;
-  for (const item of inbox.list({ projectId: project.id })) {
-    if (!item.id.startsWith(DECISION_INBOX_PREFIX) || item.priority === "high") continue;
+  for (const item of openDecisions) {
+    if (item.priority === "high") continue;
     if (localDay(new Date(item.createdAt)) > day) continue;
     inbox.settle(item, { by: "codeden", note: `Folded into the digest for ${day}` });
     settled++;
@@ -145,6 +157,11 @@ export function buildDigest(opts: {
   inbox: InboxItem[];
   /** The project's resolved inbox items (failures the factory handled are among them). */
   settled?: InboxItem[];
+  /**
+   * Every decision item, open and resolved, when the caller read them past the inbox list's cap
+   * (#270). Without it the day's decisions come from `inbox` and `settled`.
+   */
+  decisions?: InboxItem[];
   spend: { usd: number; tokens: number };
   limits: FactoryLimits;
   pausedReason: string | null;
@@ -199,7 +216,7 @@ export function buildDigest(opts: {
     .filter((x) => isFactoryFailure(x) && dayOf(x.resolvedAt ?? x.createdAt) === opts.day)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     .map((x) => ({ title: x.title, detail: x.body ?? "", inboxItemId: x.id }));
-  const decisions = [...opts.inbox, ...(opts.settled ?? [])]
+  const decisions = (opts.decisions ?? [...opts.inbox, ...(opts.settled ?? [])])
     .filter((x) => x.id.startsWith(DECISION_INBOX_PREFIX) && dayOf(x.createdAt) === opts.day)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     .map((x) => ({
