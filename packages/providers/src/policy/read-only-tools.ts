@@ -58,8 +58,11 @@ export function ghChange(args: string[]): GhChange | undefined {
         ? words[at + 1]
         : (words.find((a) => a.startsWith("--method="))?.slice(9) ??
           words.find((a) => /^-x./.test(a))?.slice(2));
-    // Fields (`-f`, `-F`, `--input`) make gh send a POST.
-    const fields = words.some((a) => /^(-f|--field|--raw-field|--input)(=.*)?$/.test(a));
+    // Fields (`-f`, `-F`, `--input`) make gh send a POST. pflag also reads a shorthand's
+    // value glued to it (`-fquery=...` is `-f query=...`), and words are lower-cased.
+    const fields = words.some(
+      (a) => /^(-f|--field|--raw-field|--input)(=.*)?$/.test(a) || /^-f./.test(a),
+    );
     if ((method && method !== "get") || fields) {
       return { api: true, reason: "Sends a gh api request that changes GitHub" };
     }
