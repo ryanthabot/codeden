@@ -479,7 +479,14 @@ export class SessionService {
       // A full shared turn limit is not a failure: the message waits in the queue, and the
       // session says why and its place in line (issue #4). A caller that asked to reject on a
       // busy session gets the error instead, so its scheduler retries.
-      if (error instanceof TurnLimitError && req.whenBusy !== "reject") {
+      if (error instanceof TurnLimitError) {
+        // That caller retries on its own: the refused turn leaves the line now, or it would cap
+        // other projects at half the limit and look retryable until the next slot release
+        // (issue #149).
+        if (req.whenBusy === "reject") {
+          this.turns.forget(id);
+          throw error;
+        }
         this.markTurnWait(id, error.wait);
         return this.enqueue(id, req.input, from, place);
       }
