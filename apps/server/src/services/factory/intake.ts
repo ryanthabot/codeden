@@ -46,7 +46,7 @@ function parseDueFromText(text: string | null | undefined): string | null {
   if (!m?.[1]) return null;
   const val = m[1];
   const d = new Date(val.length === 10 ? `${val}T23:59:59.000Z` : val);
-  if (isNaN(d.getTime())) return null;
+  if (Number.isNaN(d.getTime())) return null;
   return d.toISOString();
 }
 

@@ -619,11 +619,7 @@ export class FactoryService {
   }
 
   /** Set or clear the due date of a work item (owner-set on the control page). */
-  setDue(
-    projectId: string,
-    req: FactorySetDueRequest,
-    by: decisions.DecidedBy = "user",
-  ): FactoryItem {
+  setDue(projectId: string, req: FactorySetDueRequest): FactoryItem {
     const item = decisions.setDue(this.ctx, projectId, req);
     this.soon(projectId);
     return item;

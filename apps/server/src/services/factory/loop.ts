@@ -68,10 +68,10 @@ function checkDueWarnings(ctx: FactoryContext, projectId: string, loop: FactoryL
     if (terminal || !item.dueAt) {
       if (existing && existing.status === "open") {
         try {
-          ctx.inbox.settle(existing, { note: "Work completed or due date cleared" } as any);
+          ctx.inbox.settle(existing, { by: "factory", note: "Work completed or due date cleared" });
         } catch {
           try {
-            (ctx.inbox as any).close(existing, "resolved", {
+            ctx.inbox.close(existing, "resolved", {
               note: "Work completed or due date cleared",
             });
           } catch {}

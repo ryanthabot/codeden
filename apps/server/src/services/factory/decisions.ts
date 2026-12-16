@@ -125,10 +125,10 @@ export function setDue(
   const existing = ctx.inbox.find(noticeId);
   if (existing && existing.status === "open") {
     try {
-      ctx.inbox.settle(existing, { note: "Due date updated" } as any);
+      ctx.inbox.settle(existing, { by: "factory", note: "Due date updated" });
     } catch {
       try {
-        (ctx.inbox as any).close(existing, "resolved", { note: "Due date updated" });
+        ctx.inbox.close(existing, "resolved", { note: "Due date updated" });
       } catch {}
     }
   }
