@@ -169,6 +169,51 @@ describe("control page daily summary", () => {
     expect(shop?.needsAnswer).toEqual([]);
   });
 
+  it("keys the factory dedupe on project and number: another project's PR #12 still goes live", () => {
+    const summary = build({
+      factory: (id) =>
+        id === "p1"
+          ? facts({
+              items: [
+                {
+                  id: "fi_1",
+                  title: "Gift cards",
+                  mergedAt: TS,
+                  reverted: false,
+                  pr: { number: 12, url: "https://github.com/acme/shop/pull/12", state: "merged" },
+                  issue: null,
+                  sessionId: "fs1",
+                  stage: "merged",
+                  note: null,
+                  mergeSha: "abc1234",
+                  checks: [],
+                },
+              ],
+            })
+          : facts(),
+      sessions: [
+        session({ id: "same", startedBy: { kind: "user" } }),
+        session({ id: "other", projectId: "p2", startedBy: { kind: "user" } }),
+      ],
+      prs: [
+        // The factory's own PR #12, also linked to a session: listed once.
+        pr({ projectId: "p1", number: 12, title: "Gift cards again", sessionId: "same" }),
+        // Another repository's PR #12: a different PR that merged the same day.
+        pr({
+          projectId: "p2",
+          number: 12,
+          title: "Docs fix",
+          url: "https://github.com/acme/docs/pull/12",
+          sessionId: "other",
+        }),
+      ],
+    });
+    const shop = summary.projects.find((p) => p.projectId === "p1");
+    const docs = summary.projects.find((p) => p.projectId === "p2");
+    expect(shop?.wentLive.map((w) => [w.source, w.title])).toEqual([["factory", "Gift cards"]]);
+    expect(docs?.wentLive.map((w) => [w.source, w.title])).toEqual([["session", "Docs fix"]]);
+  });
+
   it("needs an answer is exactly the inbox rule plus open conflicts, each once", () => {
     const summary = build({
       inbox: [

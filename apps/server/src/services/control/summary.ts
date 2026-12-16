@@ -188,14 +188,18 @@ export function buildControlSummary(input: ControlInputs): ControlSummary {
   }
 
   // Went live, from sessions you started: their PRs that merged today. A PR the factory
-  // already listed above (same number) is not listed again.
+  // already listed above is not listed again. Pull request numbers are per repository, so
+  // the key is the project and the number, not the number alone: another project's #12 is
+  // a different PR.
   const sessions = new Map(input.sessions.map((s) => [s.id, s]));
   const factoryPrs = new Set(
-    [...buckets.values()].flatMap((b) => b.wentLive.flatMap((w) => (w.pr ? [w.pr.number] : []))),
+    [...buckets.values()].flatMap((b) =>
+      b.wentLive.flatMap((w) => (w.pr ? [`${b.projectId}:${w.pr.number}`] : [])),
+    ),
   );
   for (const pr of input.prs) {
     if (!pr.mergedAt || dayOf(pr.mergedAt) !== input.day) continue;
-    if (!pr.sessionId || factoryPrs.has(pr.number)) continue;
+    if (!pr.sessionId || factoryPrs.has(`${pr.projectId}:${pr.number}`)) continue;
     const session = sessions.get(pr.sessionId);
     if (session && isFactorySession(session)) continue;
     bucketFor(pr.projectId)?.wentLive.push({
