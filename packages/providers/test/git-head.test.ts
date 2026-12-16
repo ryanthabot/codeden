@@ -41,8 +41,10 @@ describe("reading git's files", () => {
     expect(upstreamGitBranch(wt, "codeden/fix-ab12")).toBe("codeden/fix-ab12");
     expect(upstreamGitBranch(wt, "not-a-branch")).toBeUndefined();
 
-    // The classifier reads both when the session has a branch of its own.
-    const ctx = { cwd: wt, ownBranch: "codeden/fix-ab12" };
+    // The classifier reads both when the session has a branch of its own (and no global
+    // config: the home is a folder under the test's root, not the machine's).
+    const home = join(root, "home");
+    const ctx = { cwd: wt, ownBranch: "codeden/fix-ab12", home };
     expect(classifyCommand("git push --force-with-lease", ctx)).toEqual({ risky: false });
 
     // `git branch -u origin/main` retargets the upstream; a bare push then follows it to main.
@@ -53,7 +55,7 @@ describe("reading git's files", () => {
       action: "git_destructive",
     });
     expect(
-      classifyCommand("git push --force-with-lease", { cwd: main, ownBranch: "x" }),
+      classifyCommand("git push --force-with-lease", { cwd: main, ownBranch: "x", home }),
     ).toMatchObject({ risky: true, action: "git_destructive" });
 
     writeFileSync(join(admin, "HEAD"), "0123456789abcdef0123456789abcdef01234567\n");
