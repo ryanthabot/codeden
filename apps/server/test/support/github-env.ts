@@ -35,6 +35,8 @@ export interface GithubEnv {
   secrets: MemorySecretStore;
   /** Tokens `gh auth token` prints, in order (the last one repeats). */
   ghTokens: string[];
+  /** CodeDen's install token, which the server knows and must never forward to GitHub. */
+  installToken: string;
   /** Runner commands received. */
   runnerCalls: Array<RunnerCommandOf<RunnerCommandName>>;
   /** Uncommitted files `git.status` reports. */
@@ -58,7 +60,11 @@ const ts = "2026-11-07T10:00:00.000Z";
 export interface GithubEnvOptions {
   /** Make `artifacts` a junction (a folder symlink elsewhere) to `artifacts-real`. */
   aliasArtifacts?: boolean;
+  /** CodeDen's install token (default: a fixed 64-hex one, like a real install's). */
+  installToken?: string;
 }
+
+const INSTALL_TOKEN = "9f2c4b6a8d0e1f3a5b7c9d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c5d7e9f1a";
 
 export function createGithubEnv(opts: GithubEnvOptions = {}): GithubEnv {
   const dir = mkdtempSync(join(tmpdir(), "codeden-gh-"));
@@ -69,6 +75,7 @@ export function createGithubEnv(opts: GithubEnvOptions = {}): GithubEnv {
   const gh = new FakeGithub();
   const env = {
     ghTokens: ["tok-1"],
+    installToken: opts.installToken ?? INSTALL_TOKEN,
     runnerCalls: [],
     dirtyFiles: [],
     pushRejection: null,
@@ -185,6 +192,7 @@ export function createGithubEnv(opts: GithubEnvOptions = {}): GithubEnv {
     secrets,
     // The data directory holds `artifacts/` like a real home, and is the sessions' worktree.
     home: dir,
+    installToken: env.installToken,
     fetch: gh.fetch,
     baseUrl: "https://api.github.test",
   });

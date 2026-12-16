@@ -245,6 +245,19 @@ export async function advanceVerifying(
         restoreForAudit(ctx, project, loop, current, builder, pr.headSha)
       );
     }
+    // The audit is required, but there is no builder session to run it in (a revert opened
+    // through the GitHub API has none, and a builder that is gone leaves no worktree either):
+    // nothing can clear it, so after CI's grace the item is stuck for a person instead of
+    // waiting forever and holding its issue.
+    if (auditConfigured && !builder && !auditCache.has(auditKey) && age >= ctx.ciGraceMs) {
+      return markStuck(
+        ctx,
+        loop,
+        current,
+        `The audit (\`${loop.tuning.auditCommand}\`) can't run: the item has no builder session with a worktree at the PR head`,
+        "Run the audit yourself, or restore the builder session, then retry the item.",
+      );
+    }
     const review = checks.find((c) => c.name === "review")?.state;
     if (review === "skipped") return loop;
     // An approval that covers this head waits on CI alone; any other review takes an agent's turn.

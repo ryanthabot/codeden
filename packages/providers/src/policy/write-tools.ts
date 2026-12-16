@@ -9,7 +9,7 @@
  * `git checkout-index --prefix=x`). The risk classifier judges each as a write.
  */
 import { DISCARD } from "./command-words";
-import { writesConfig } from "./git";
+import { GIT_GLOBAL_VALUED, writesConfig } from "./git";
 
 /** The value of `--name=value` or `--name value` (also a short form, `-o value`, `-ovalue`). */
 function optionValues(args: string[], long: string, short?: string): string[] {
@@ -172,7 +172,7 @@ function editedInPlace(args: string[]): string[] {
 }
 
 /** Git's global options that take the next word (`-C dir`, `-c name=value`). */
-const GIT_VALUED = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
+const GIT_VALUED = new Set(GIT_GLOBAL_VALUED);
 /** Options of `git clone` and `git worktree add` that take the next word. */
 const CLONE_VALUED = ["-b", "--branch", "-o", "--origin", "--depth", "-c", "--config", "-j"];
 const CLONE_MORE = ["--reference", "--separate-git-dir", "--template", "-u", "--upload-pack"];

@@ -64,6 +64,33 @@ describe("a push that updates anything but the session's own branch asks (#92)",
     }
   });
 
+  /**
+   * #131: a line is classified before any of it runs, and each command of it with the same
+   * context. A command that retargets the upstream is not risky, so the bare push after it was
+   * judged by the old upstream (the session's own branch) and ran freely, landing the work on
+   * main.
+   */
+  it.each([
+    "git branch -u origin/main && git push",
+    "git branch --set-upstream-to=origin/main && git push",
+    `git config branch.${OWN}.merge refs/heads/main && git push`,
+    "git branch -u origin/main && git push origin",
+  ])("asks for a bare push after a retarget in the same line: %s (#131)", (command) => {
+    const risk = classifyCommand(command, worktree);
+    expect(risk.risky ? risk.action : null, command).toBe("git_destructive");
+  });
+
+  it.each([
+    "git status && git push",
+    `git branch -u origin/${OWN} && git push`,
+    `git config branch.${OWN}.merge refs/heads/${OWN} && git push`,
+    "git config branch.other.merge refs/heads/main && git push",
+    "git push && git branch -u origin/main",
+    `git branch -u origin/main && git push origin HEAD:${OWN}`,
+  ])("keeps a bare push safe when the line doesn't retarget it away: %s (#131)", (command) => {
+    expect(action(command), command).toBeNull();
+  });
+
   it("lets the session push its own branch", () => {
     for (const command of [
       "git push",

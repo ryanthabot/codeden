@@ -1,5 +1,6 @@
 import type { FactoryItem, FactoryLoop, FactoryWip, Project } from "@codeden/contracts";
 import type { FactoryContext } from "./context";
+import { itemHeld } from "./hold";
 import { repairsMain } from "./overlap";
 import { ownedPr } from "./pr-status";
 import { awaitedProvider, type ProviderWait, providerWaitText } from "./provider-wait";
@@ -25,7 +26,8 @@ export function wipLimit(project: Project, loop: FactoryLoop): number {
 
 /**
  * Failed work that goes back by itself and owns an open PR: what still counts, and what waits on
- * its provider (which doesn't).
+ * its provider (which doesn't). A held issue's item is not put back (`recover.ts`): it waits for
+ * a person, like any failed work, so it doesn't count either.
  */
 function recovering(
   ctx: FactoryContext,
@@ -35,7 +37,7 @@ function recovering(
   const counted: FactoryItem[] = [];
   const waits: ProviderWait[] = [];
   for (const item of ctx.store.items(projectId, ["failed"])) {
-    if (!recoverable(item) || ownedPr(ctx, item) === null) continue;
+    if (itemHeld(ctx, item) || !recoverable(item) || ownedPr(ctx, item) === null) continue;
     const provider = awaitedProvider(ctx, item, available);
     if (provider === undefined) counted.push(item);
     else waits.push({ item, provider });
