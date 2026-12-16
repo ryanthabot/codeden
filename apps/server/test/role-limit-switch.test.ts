@@ -44,9 +44,13 @@ function env(opts: {
     takenOver: (sessionId: string, turnId: string) => void;
     release: (sessionId: string, turnId: string) => void;
   };
+  /** The session the role runs now (default: a PM on opencode/a). */
+  session?: Partial<Session>;
+  /** Its stored start metadata (default: none). */
+  meta?: StoredStartMeta | null;
 }) {
-  let current = session();
-  let meta: StoredStartMeta | null = null;
+  let current = session(opts.session);
+  let meta: StoredStartMeta | null = opts.meta ?? null;
   const appended: unknown[] = [];
   const inbox: unknown[] = [];
   const updates: { id: string; req: unknown }[] = [];
@@ -152,6 +156,13 @@ function failedUnavailable(): RawEventEnvelope {
 const input: UserInput = { text: "hello", attachments: [], from: "user" };
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
+const emptyMeta: StoredStartMeta = {
+  workspaceMode: "repo_root",
+  workspaceFallback: null,
+  forced: null,
+  queuedBehind: [],
+};
+
 describe("RoleLimitSwitch", () => {
   it("moves to the next model on the same provider in place and sends the message again", async () => {
     const e = env({});
@@ -237,6 +248,114 @@ describe("RoleLimitSwitch", () => {
     await settle();
     expect(e.updates.at(-1)).toEqual({ id: "s1", req: { model: "a", effort: null } });
     expect(e.queued.length).toBe(before + 1);
+  });
+
+  it("keeps home's reset and the latest limits when the reset retry moves the role", async () => {
+    let clock = now;
+    let ready = ["opencode"];
+    const e = env({
+      clock: () => clock,
+      ready: async () => ready,
+      providers: [
+        provider("opencode", [{ id: "a" }, { id: "b" }]),
+        provider("other", [{ id: "x" }]),
+      ],
+      settings: ["b"],
+      // The role runs on its fallback model b; home a is limited until T+120.
+      session: { model: "b" },
+      meta: {
+        ...emptyMeta,
+        fallback: {
+          home: "opencode",
+          homeModel: "a",
+          until: later(120_000),
+          limited: { "opencode::a": later(120_000) },
+        },
+      },
+    });
+    e.switcher.sending(session({ model: "b" }), input, "user");
+    // b hits its limit while the other provider isn't ready: there is nowhere to go yet.
+    e.switcher.onEvents([failed(later(60_000))]);
+    await e.switcher.idle();
+    expect(e.timers.size).toBe(1);
+    // At b's reset the other provider is ready but home a is still limited: the retry
+    // moves the role to x and must carry b's limit and home's reset with it.
+    ready = ["opencode", "other"];
+    clock = now + 60_001;
+    [...e.timers.values()][0]?.fn();
+    await settle();
+    const plan = (
+      e.fallBack.mock.calls[0] as unknown as [
+        Session,
+        { fallback: NonNullable<StoredStartMeta["fallback"]> },
+      ]
+    )[1];
+    expect(plan.fallback.until).toBe(later(120_000));
+    expect(plan.fallback.limited["opencode::b"]).toBe(later(60_000));
+  });
+
+  it("saves the limits it retried from when the reset retry changes the model in place", async () => {
+    let clock = now;
+    const e = env({
+      clock: () => clock,
+      providers: [provider("opencode", [{ id: "a" }, { id: "b" }, { id: "c" }])],
+      settings: ["b", "c"],
+      session: { model: "b" },
+      meta: {
+        ...emptyMeta,
+        fallback: {
+          home: "opencode",
+          homeModel: "a",
+          until: later(120_000),
+          limited: { "opencode::a": later(120_000), "opencode::c": later(50_000) },
+        },
+      },
+    });
+    e.switcher.sending(session({ model: "b" }), input, "user");
+    // b hits its limit: every other model is limited as well, so it waits for c's reset.
+    e.switcher.onEvents([failed(later(60_000))]);
+    await e.switcher.idle();
+    expect(e.timers.size).toBe(1);
+    expect([...e.timers.values()][0]?.ms).toBe(50_000);
+    // c's reset comes first: the retry changes the model to c on the same provider.
+    clock = now + 50_001;
+    [...e.timers.values()][0]?.fn();
+    await settle();
+    expect(e.updates.at(-1)).toEqual({ id: "s1", req: { model: "c", effort: null } });
+    // b's limit and home's reset stay on record, so nothing moves back onto b while it lasts.
+    expect(e.meta()?.fallback?.limited["opencode::b"]).toBe(later(60_000));
+    expect(e.meta()?.fallback?.until).toBe(later(120_000));
+  });
+
+  it("clears home's reset when the retry lands back on home's target", async () => {
+    let clock = now;
+    const e = env({
+      clock: () => clock,
+      providers: [provider("opencode", [{ id: "a" }, { id: "b" }])],
+      settings: ["b"],
+      session: { model: "b" },
+      meta: {
+        ...emptyMeta,
+        fallback: {
+          home: "opencode",
+          homeModel: "a",
+          until: later(50_000),
+          limited: { "opencode::a": later(50_000) },
+        },
+      },
+    });
+    e.switcher.sending(session({ model: "b" }), input, "user");
+    e.switcher.onEvents([failed(later(60_000))]);
+    await e.switcher.idle();
+    expect(e.timers.size).toBe(1);
+    // a's reset comes first: the retry goes back to a, home's own target.
+    clock = now + 50_001;
+    [...e.timers.values()][0]?.fn();
+    await settle();
+    expect(e.updates.at(-1)).toEqual({ id: "s1", req: { model: "a", effort: null } });
+    // There is nothing left to go home for, but b's limit is still remembered.
+    expect(e.meta()?.fallback?.until).toBeNull();
+    expect(e.meta()?.fallback?.limited["opencode::b"]).toBe(later(60_000));
   });
 
   it("catches a failed retry at the limit reset instead of leaving it unhandled", async () => {

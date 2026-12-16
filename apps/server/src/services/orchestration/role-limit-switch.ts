@@ -26,6 +26,7 @@ import {
   earliestLimit,
   type ModelTarget,
   pickTarget,
+  type RoleFallback,
   roleName,
   sameTarget,
   switchText,
@@ -130,7 +131,7 @@ export class RoleLimitSwitch {
   /** Messages waiting for every model's limit to reset, by session. */
   private readonly waiting = new Map<
     string,
-    { timer: unknown; first: Sent | undefined; at: string | null }
+    { timer: unknown; first: Sent | undefined; at: string | null; fallback: RoleFallback }
   >();
   /** Configured models already reported as removed, by session and target. */
   private readonly noticedRemoved = new Set<string>();
@@ -427,7 +428,9 @@ export class RoleLimitSwitch {
     if (!at) return;
     const ms = Math.max(0, Date.parse(at) - now);
     const timer = this.armRetry(session.id, ms);
-    this.waiting.set(session.id, { timer, first, at });
+    // The state this wait acts on goes with it: the retry must pick from these limits, not
+    // from an older saved one, and must keep home's reset time.
+    this.waiting.set(session.id, { timer, first, at, fallback });
   }
 
   /** A limit reset: try the waiting message again, or wait for the next limit. */
@@ -438,8 +441,8 @@ export class RoleLimitSwitch {
     const session = found?.session;
     if (!entry || !session || session.archivedAt) return;
     const now = this.deps.now?.() ?? Date.now();
-    const fallback = found.startMeta?.fallback ?? null;
-    const limited = fallback?.limited ?? {};
+    const fallback = entry.fallback;
+    const limited = fallback.limited;
     const current: ModelTarget = { provider: session.provider, model: session.model };
     const providers = this.deps.runner.providers();
     const role = session.role !== "agent";
@@ -469,17 +472,25 @@ export class RoleLimitSwitch {
     );
     if (next.provider === session.provider) {
       await this.deps.sessions.update(session.id, { model: next.model, effort });
+      // The target that just hit its limit stays on record (and home's reset time with it),
+      // so a later switch can't move back onto it. Back on home's own target, the reset time
+      // to go home for is cleared.
+      const home =
+        fallback.home === next.provider && (fallback.homeModel ?? null) === (next.model ?? null);
+      this.deps.repo.setStartMeta(session.id, (meta) => ({
+        ...(meta ?? EMPTY_META),
+        fallback: home ? { ...fallback, until: null } : fallback,
+      }));
       if (entry.first) this.deps.sessions.adoptQueued(sessionId, [entry.first]);
       return;
     }
-    const plan = fallback
-      ? { ...fallback, until: null }
-      : { home: current.provider, homeModel: current.model, until: null, limited };
+    // The same state travels to the new session: home's reset time is kept, so the role goes
+    // back there when it passes (a landing on home clears it in `RoleSessions.create`).
     const created = await this.deps.roles.fallBack(session, {
       provider: next.provider,
       model: next.model,
       effort,
-      fallback: plan,
+      fallback,
       first: entry.first,
     });
     if (!created && entry.first) this.deps.sessions.adoptQueued(sessionId, [entry.first]);
