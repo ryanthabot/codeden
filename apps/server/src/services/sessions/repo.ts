@@ -37,6 +37,7 @@ import type { Db } from "../../db/client";
 import { rowToInbox, rowToItemRecord, rowToSession, rowToTurn } from "../../db/rows";
 import { automationRuns, checkpoints, inboxItems, items, sessions, turns } from "../../db/schema";
 import { turnsOldestFirst } from "../../db/turn-order";
+import type { Tx } from "../../events/projection-db";
 import type { EventStore } from "../../events/store";
 import { notFound } from "../errors";
 import type { LimitWait, RoleFallback } from "../orchestration/role-fallback";
@@ -207,7 +208,12 @@ export class SessionRepo {
     const next = change(current);
     if (next === current) return current;
     const session = { ...next, updatedAt: new Date().toISOString() };
-    this.store.append([{ type: "session.updated", sessionId: id, payload: { session } }]);
+    this.store.append(
+      [{ type: "session.updated", sessionId: id, payload: { session } }],
+      // An archived session never runs again, so its limit wait is stale: a later restore
+      // (an abandoned role switch puts the session back) must not arm it at the next start.
+      session.archivedAt ? (tx) => dropLimitWait(tx, id) : undefined,
+    );
     return session;
   }
 
@@ -787,4 +793,21 @@ export class SessionRepo {
       .get();
     return row?.data.kind === "followups" ? row.data : null;
   }
+}
+
+/**
+ * Forget a session's limit wait (`RoleLimitSwitch` keeps it in the start metadata). Runs inside
+ * the archive's transaction, so the wait never outlives the archive.
+ */
+function dropLimitWait(tx: Tx, id: string): void {
+  const row = tx
+    .select({ startMeta: sessions.startMeta })
+    .from(sessions)
+    .where(eq(sessions.id, id))
+    .get();
+  if (!row?.startMeta?.limitWait) return;
+  tx.update(sessions)
+    .set({ startMeta: { ...row.startMeta, limitWait: null } })
+    .where(eq(sessions.id, id))
+    .run();
 }
