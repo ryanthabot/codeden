@@ -6,6 +6,11 @@ export interface GitContext {
   ownBranch?: string;
   /** The branch checked out in the worktree, read when needed. */
   currentBranch?: () => string | undefined;
+  /**
+   * The branch the checked-out branch tracks (its upstream, which `git branch -u` retargets),
+   * read when needed. A bare push goes there, not to the branch's own name.
+   */
+  upstreamBranch?: () => string | undefined;
   /** True when the command runs in the session's worktree (not `cd`'d or `-C`'d elsewhere). */
   inWorktree: boolean;
 }
@@ -104,7 +109,11 @@ function pushesOwnBranch(flags: string[], refspecs: string[], ctx: GitContext): 
     return false;
   }
   const current = () => ctx.currentBranch?.();
-  if (refspecs.length === 0) return current() === own;
+  if (refspecs.length === 0) {
+    // A bare push follows the branch's configured upstream, which `git branch -u origin/main`
+    // can retarget away from the branch's own name (#115).
+    return current() === own && ctx.upstreamBranch?.() === own;
+  }
   return refspecs.every((spec) => {
     const [src = "", dst] = spec.split(":");
     const target = (dst ?? (src === "HEAD" || src === "@" ? current() : src))?.replace(

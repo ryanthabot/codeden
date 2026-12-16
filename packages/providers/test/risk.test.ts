@@ -76,7 +76,12 @@ describe("classifyCommand", () => {
 
   it("lets the session force-push its own branch with a lease", () => {
     const own = "codeden/fix-login-ab12";
-    const mine = { ...posix, ownBranch: own, currentBranch: () => own };
+    const mine = {
+      ...posix,
+      ownBranch: own,
+      currentBranch: () => own,
+      upstreamBranch: () => own,
+    };
     for (const cmd of [
       "git push --force-with-lease",
       "git push --force-with-lease origin",

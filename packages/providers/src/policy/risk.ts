@@ -1,4 +1,4 @@
-import { currentGitBranch } from "../util/git-head";
+import { currentGitBranch, upstreamGitBranch } from "../util/git-head";
 import { agentPermissionsCommand } from "./agent-permissions";
 import { asksAtEveryLevel, mostSevere, type RiskAssessment, risky, SAFE } from "./assessment";
 import { listOnlyReads, locationsThrough, ranLists, withFunctions } from "./blocks";
@@ -261,9 +261,16 @@ function classifyActions(
   const here = chdir.reduce((at, dir) => moveTo(dir, at), ctx);
 
   if (bin === "git") {
+    const current = ctx.currentBranch ?? (() => currentGitBranch(ctx.cwd));
     const verdict = classifyGit(args, {
       ownBranch: ctx.ownBranch,
-      currentBranch: ctx.currentBranch ?? (() => currentGitBranch(ctx.cwd)),
+      currentBranch: current,
+      upstreamBranch:
+        ctx.upstreamBranch ??
+        (() => {
+          const branch = current();
+          return branch ? upstreamGitBranch(ctx.cwd, branch) : undefined;
+        }),
       inWorktree: isInside(resolveAgainst(".", ctx), ctx.cwd, ctx),
     });
     // `git checkout <ref> -- .codeden/project.json` writes CodeDen's project config.
