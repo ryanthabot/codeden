@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { runSync } from "./upstream-sync.mjs";
+import { runSync, syncOutputs } from "./upstream-sync.mjs";
 
 const dirs = [];
 afterEach(() => {
@@ -106,6 +106,13 @@ describe("upstream sync", () => {
     expect(result.conflicts).toEqual(["shared.txt"]);
     expect(result.summary).toContain("Sync held");
     expect(result.summary).toContain("shared.txt");
+    // The workflow reads these outputs to put the held sync on its issue.
+    expect(result.reason).toContain("conflicts with ours");
+    const outputs = syncOutputs(result, "pr.md");
+    expect(outputs).toContain(`reason=${result.reason}`);
+    expect(outputs).toContain(
+      "conflicts<<UPSTREAM_SYNC_CONFLICTS\nshared.txt\nUPSTREAM_SYNC_CONFLICTS",
+    );
     // The merge was aborted: no merge state, a clean tree, and our main is untouched.
     expect(git(world.work, ["status", "--porcelain"])).toBe("");
     expect(() => git(world.work, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])).toThrow();

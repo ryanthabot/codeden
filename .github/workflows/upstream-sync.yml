@@ -15,7 +15,13 @@ name: Sync official main
 #   by merging our main into it again, never by rebasing or force-pushing, and our main is
 #   never rewritten.
 # - On a conflict the merge is aborted: nothing is pushed, our main stays as it is, and the
-#   run summary reports the sync as held with the conflicting paths.
+#   sync is reported as held.
+#
+# Where a hold is reported: one issue, "Upstream sync held: official main into ours", labelled
+# factory:hold so the factory lists it as held. Every held run (a conflict, a failing check or
+# any other failure) updates it with the conflicting paths or the failing check and the next
+# step; the run that merges the sync, or finds nothing to sync, closes it. A held sync is
+# never only on the run page.
 #
 # Why the checks run here: a pull request opened with GITHUB_TOKEN does not start ci.yml
 # (GitHub's recursion guard), so it would have no checks at all. This workflow runs the same
@@ -32,6 +38,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  issues: write
 
 # One sync at a time: two runs would race on the same branch. A queued run waits instead of
 # cancelling the one in progress, which may be in the middle of a merge or a push.
@@ -43,6 +50,10 @@ env:
   UPSTREAM_URL: https://github.com/leonvanzyl/codeden.git
   SYNC_BRANCH: sync/upstream
   PR_TITLE: "sync: official main into ours"
+  # The one held report. Found by its exact title, so a later run edits it instead of opening
+  # a second one.
+  HOLD_TITLE: "Upstream sync held: official main into ours"
+  HOLD_LABEL: "factory:hold"
 
 jobs:
   sync:
@@ -88,26 +99,32 @@ jobs:
       # ci.yml does not run on this pull request (see the top), so the checks that gate its
       # merge run here, on the merge result that was just pushed.
       - name: Install
+        id: install
         if: steps.merge.outputs.status == 'merged'
         uses: ./.github/actions/setup
 
       - name: Typecheck
+        id: typecheck
         if: steps.merge.outputs.status == 'merged'
         run: pnpm typecheck
 
       - name: Lint
+        id: lint
         if: steps.merge.outputs.status == 'merged'
         run: pnpm lint
 
       - name: Test
+        id: test
         if: steps.merge.outputs.status == 'merged'
         run: pnpm test
 
       - name: Build
+        id: build
         if: steps.merge.outputs.status == 'merged'
         run: pnpm build
 
       - name: Merge the pull request (merge commit only)
+        id: land
         if: steps.merge.outputs.status == 'merged'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -142,6 +159,7 @@ jobs:
           fi
           # Never --squash or --rebase: both sides' history is kept.
           gh pr merge "$PR" --merge
+          echo "landed=true" >> "$GITHUB_OUTPUT"
 
       - name: Report a failed check
         if: failure() && steps.merge.outputs.status == 'merged'
@@ -151,3 +169,101 @@ jobs:
             echo
             echo "The merge result on \`$SYNC_BRANCH\` did not pass the checks, so nothing was merged. The branch and its pull request stay open; the next run checks them again."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # The factory works from issues, not the run page: one held issue, updated by every held
+      # run and closed by the run that merges the sync (or finds nothing to sync).
+      - name: Report the held sync
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATUS: ${{ steps.merge.outputs.status }}
+          REASON: ${{ steps.merge.outputs.reason }}
+          CONFLICTS: ${{ steps.merge.outputs.conflicts }}
+          UPSTREAM: ${{ steps.merge.outputs.upstream }}
+          BASE: ${{ steps.merge.outputs.base }}
+          INSTALL: ${{ steps.install.outcome }}
+          TYPECHECK: ${{ steps.typecheck.outcome }}
+          LINT: ${{ steps.lint.outcome }}
+          TEST: ${{ steps.test.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          failing=""
+          if [ "$INSTALL" = failure ]; then failing="install"; fi
+          if [ "$TYPECHECK" = failure ]; then failing="${failing:+$failing, }typecheck"; fi
+          if [ "$LINT" = failure ]; then failing="${failing:+$failing, }lint"; fi
+          if [ "$TEST" = failure ]; then failing="${failing:+$failing, }test"; fi
+          if [ "$BUILD" = failure ]; then failing="${failing:+$failing, }build"; fi
+
+          body="$RUNNER_TEMP/upstream-sync-held.md"
+          {
+            echo "The upstream sync is held: official main was not brought into ours, so our main stays as it is."
+            echo
+            if [ "$STATUS" = conflict ]; then
+              echo "**A conflict.** ${REASON:-Merging official main into the sync branch conflicted.}"
+            elif [ -n "$failing" ]; then
+              echo "**A check did not pass:** \`$failing\` on the merge result."
+            else
+              echo "**The run failed** before the sync merged."
+            fi
+            echo
+            echo "- Sync branch: \`$SYNC_BRANCH\`"
+            if [ -n "$UPSTREAM" ]; then echo "- Official main: \`$UPSTREAM\`"; fi
+            if [ -n "$BASE" ]; then echo "- Our main: \`$BASE\`"; fi
+            echo "- Run: $RUN_URL"
+            if [ "$STATUS" = conflict ]; then
+              echo
+              echo "### Conflicting paths"
+              echo
+              while IFS= read -r path; do
+                if [ -n "$path" ]; then echo "- \`$path\`"; fi
+              done <<< "$CONFLICTS"
+            fi
+            echo
+            echo "### Next step"
+            echo
+            if [ "$STATUS" = conflict ]; then
+              echo "Resolve the conflict keeping both sides' intent, on \`$SYNC_BRANCH\` or on main, then the next run retries the sync."
+            elif [ -n "$failing" ]; then
+              echo "Fix \`$failing\` on \`$SYNC_BRANCH\` (or on main if it fails there too), then the next run checks it again."
+            else
+              echo "Read the run, fix what failed, then the next run retries the sync."
+            fi
+            echo
+            echo "This issue is updated by every held run and closed by the run that merges the sync."
+          } > "$body"
+
+          if ! gh label list --limit 1000 --json name --jq '.[].name' | grep -qx "$HOLD_LABEL"; then
+            gh label create "$HOLD_LABEL" --color ededed --description "Held out of the factory loop"
+          fi
+          number=$(gh issue list --state open --limit 1000 --json number,title \
+            --jq ".[] | select(.title == \"$HOLD_TITLE\") | .number" | head -n 1)
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body-file "$body" --add-label "$HOLD_LABEL"
+            echo "Updated the held sync issue #$number"
+          else
+            url=$(gh issue create --title "$HOLD_TITLE" --label "$HOLD_LABEL" --body-file "$body")
+            number=${url##*/}
+            echo "Opened the held sync issue #$number"
+          fi
+          echo "Held report: issue #$number (updated by each held run, closed when the sync merges)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clear the held sync report
+        if: steps.merge.outputs.status == 'up-to-date' || steps.land.outputs.landed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATUS: ${{ steps.merge.outputs.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          number=$(gh issue list --state open --limit 1000 --json number,title \
+            --jq ".[] | select(.title == \"$HOLD_TITLE\") | .number" | head -n 1)
+          if [ -z "$number" ]; then
+            echo "No held sync issue to clear"
+            exit 0
+          fi
+          if [ "$STATUS" = up-to-date ]; then
+            what="official main was already in ours"
+          else
+            what="the sync merged"
+          fi
+          gh issue close "$number" --reason completed --comment "$what ($RUN_URL), so this held report is cleared."

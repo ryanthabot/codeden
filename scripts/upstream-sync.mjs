@@ -10,7 +10,8 @@
 // Usage: node scripts/upstream-sync.mjs
 // Env:   UPSTREAM_URL        official remote (default https://github.com/leonvanzyl/codeden.git)
 //        SYNC_BRANCH         the one branch and pull request head (default sync/upstream)
-//        GITHUB_OUTPUT       written with status, branch, base, upstream and pr_body
+//        GITHUB_OUTPUT       written with status, branch, base, upstream, pr_body, reason and
+//                            the conflicting paths (conflicts, one per line)
 //        GITHUB_STEP_SUMMARY written with the outcome
 // Prints the outcome; exits 1 when the sync is held by a conflict.
 
@@ -131,11 +132,32 @@ function held({ branch, base, upstream }, conflicts, reason) {
     branch,
     base,
     upstream,
+    reason,
     conflicts,
     commits: [],
     prBody: "",
     summary,
   };
+}
+
+/**
+ * The `GITHUB_OUTPUT` block the workflow reads. A held sync reports why and on which paths (a
+ * multiline value, so a path is never split on a comma), so the workflow can put them on its
+ * held issue.
+ */
+export function syncOutputs(result, prBodyPath) {
+  return [
+    `status=${result.status}`,
+    `branch=${result.branch}`,
+    `base=${result.base}`,
+    `upstream=${result.upstream}`,
+    `pr_body=${prBodyPath}`,
+    `reason=${result.reason ?? ""}`,
+    "conflicts<<UPSTREAM_SYNC_CONFLICTS",
+    ...(result.conflicts ?? []),
+    "UPSTREAM_SYNC_CONFLICTS",
+    "",
+  ].join("\n");
 }
 
 /**
@@ -251,17 +273,7 @@ function main() {
   const bodyPath = join(process.env.RUNNER_TEMP ?? tmpdir(), "upstream-sync-pr.md");
   writeFileSync(bodyPath, result.prBody ? `${result.prBody}\n` : "");
   if (process.env.GITHUB_OUTPUT) {
-    appendFileSync(
-      process.env.GITHUB_OUTPUT,
-      [
-        `status=${result.status}`,
-        `branch=${result.branch}`,
-        `base=${result.base}`,
-        `upstream=${result.upstream}`,
-        `pr_body=${bodyPath}`,
-        "",
-      ].join("\n"),
-    );
+    appendFileSync(process.env.GITHUB_OUTPUT, syncOutputs(result, bodyPath));
   }
   if (process.env.GITHUB_STEP_SUMMARY) {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${result.summary}\n`);
