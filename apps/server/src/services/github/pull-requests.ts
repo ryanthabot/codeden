@@ -15,6 +15,7 @@ import { sessionWorkdir } from "../sessions/workdir";
 import type { GithubClient } from "./client";
 import { diffPr } from "./diff";
 import { type FetchedPr, fetchPullRequests, toGithubPr } from "./graphql";
+import { sessionLabel } from "./session-label";
 import type { GithubStore } from "./store";
 
 /** What `create_pull_request` asks for. */
@@ -62,9 +63,8 @@ export function pullRequestBody(text: string, issue: number | null, session: Ses
   ) {
     parts.push(`Fixes #${issue}`);
   }
-  const label = session.title ? `${session.title} (\`${session.id}\`)` : `\`${session.id}\``;
   parts.push(
-    `---\n<sub>Opened by CodeDen session ${label}</sub>\n${SESSION_MARKER}${session.id} -->`,
+    `---\n<sub>Opened by CodeDen session ${sessionLabel(session)}</sub>\n${SESSION_MARKER}${session.id} -->`,
   );
   return parts.filter(Boolean).join("\n\n");
 }
