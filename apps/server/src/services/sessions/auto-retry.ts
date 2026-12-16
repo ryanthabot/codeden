@@ -93,6 +93,21 @@ export function inAbout(ms: number): string {
   return `in about ${h} h${m % 60 ? ` ${m % 60} min` : ""}`;
 }
 
+/**
+ * Who continues a failed turn: the provider switch that moved it to another model, or the
+ * automatic retry that waits for the limit to reset. A switch decides asynchronously (provider
+ * readiness, the model update), so it holds the turn as soon as the failure arrives; the
+ * automatic retry then waits for it to say whether it took the turn or let it go.
+ */
+export interface ContinuationOwner {
+  /** A switch is deciding who continues this failed turn: the automatic retry waits. */
+  hold(sessionId: string, turnId: string): void;
+  /** The switch continued the turn itself: the automatic retry must never send its own. */
+  takenOver(sessionId: string, turnId: string): void;
+  /** The switch cannot continue the turn: the automatic retry decides about it again. */
+  release(sessionId: string, turnId: string): void;
+}
+
 /** The `codeden` message that continues the session. */
 export function continueMessage(error: ErrorInfo): string {
   const reason =
@@ -129,12 +144,34 @@ export interface AutoRetryDeps {
  * and sessions tables, so a server restart picks them up again. Orchestrator and PM sessions
  * are never retried here.
  */
-export class AutoRetry {
+export class AutoRetry implements ContinuationOwner {
   private readonly timers = new Map<string, { turnId: string; timer: NodeJS.Timeout }>();
+  /** A provider switch deciding a failed turn, by session: the automatic retry waits for it. */
+  private readonly switches = new Map<string, string>();
   private unsubscribe: (() => void) | undefined;
   private stopped = false;
 
   constructor(private readonly deps: AutoRetryDeps) {}
+
+  hold(sessionId: string, turnId: string): void {
+    // A retry already waiting for the session belongs to the turn the switch now decides.
+    this.dropTimer(sessionId);
+    this.switches.set(sessionId, turnId);
+  }
+
+  takenOver(sessionId: string, turnId: string): void {
+    if (this.switches.get(sessionId) !== turnId) return;
+    this.switches.delete(sessionId);
+    this.dropTimer(sessionId);
+  }
+
+  release(sessionId: string, turnId: string): void {
+    if (this.switches.get(sessionId) !== turnId) return;
+    this.switches.delete(sessionId);
+    if (this.stopped) return;
+    // The switch let the turn go: decide about it again (it may be due now).
+    queueMicrotask(() => this.evaluate(sessionId));
+  }
 
   start(): void {
     this.stopped = false;
@@ -151,6 +188,7 @@ export class AutoRetry {
   stop(): void {
     this.stopped = true;
     this.unsubscribe?.();
+    this.switches.clear();
     for (const { timer } of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
   }
@@ -167,11 +205,13 @@ export class AutoRetry {
       if (e.type === "agent.turn.failed") {
         // Before other listeners' deferred work (a queued message sent to the idle session).
         queueMicrotask(() => this.evaluate(sessionId));
-      } else if (e.type === "agent.turn.started" && this.timers.has(sessionId)) {
-        this.cancel(sessionId, "A new message was sent, so the automatic retry was cancelled.");
+      } else if (e.type === "agent.turn.started") {
+        if (this.timers.has(sessionId))
+          this.cancel(sessionId, "A new message was sent, so the automatic retry was cancelled.");
       } else if (e.type === "session.updated" && this.timers.has(sessionId)) {
         const { session } = e.payload as { session: Session };
         if (session.status !== "idle" || session.archivedAt) {
+          this.switches.delete(sessionId);
           this.cancel(sessionId, "The automatic retry was cancelled.");
         }
       }
@@ -200,11 +240,16 @@ export class AutoRetry {
       .limit(10)
       .all()
       .map(rowToTurnRecord);
-    return planRetry(session, rootTurns, {
+    const decision = planRetry(session, rootTurns, {
       enabled: this.deps.settings().sessions.autoRetry,
       delaysMs: this.deps.delaysMs ?? RETRY_DELAYS_MS,
       usageMarginMs: this.deps.usageMarginMs ?? USAGE_LIMIT_MARGIN_MS,
     });
+    // A provider switch is deciding this turn (or continued it): only it acts on it.
+    if (decision.action !== "none" && this.switches.get(sessionId) === decision.turn.id) {
+      return { action: "none" };
+    }
+    return decision;
   }
 
   private schedule(sessionId: string, plan: Extract<RetryDecision, { action: "retry" }>): void {
@@ -272,14 +317,21 @@ export class AutoRetry {
   private cancel(sessionId: string, message: string): void {
     const pending = this.timers.get(sessionId);
     if (!pending) return;
-    clearTimeout(pending.timer);
-    this.timers.delete(sessionId);
+    this.dropTimer(sessionId);
     const turn = this.deps.db
       .select()
       .from(turns)
       .where(and(eq(turns.sessionId, sessionId), eq(turns.id, pending.turnId)))
       .get();
     if (turn) this.notice(sessionId, rowToTurnRecord(turn), { message, data: { cancelled: true } });
+  }
+
+  /** Clear a session's waiting retry without saying anything in its transcript. */
+  private dropTimer(sessionId: string): void {
+    const pending = this.timers.get(sessionId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.timers.delete(sessionId);
   }
 
   /** The retry's notice in the failed turn, replaced as the retry's state changes. */

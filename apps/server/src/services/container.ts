@@ -442,6 +442,16 @@ export function createServices(opts: ServicesOptions): AppServices {
     billing: async () => (setup.lastStatus ? billingFromSetup(setup.lastStatus) : {}),
     log: opts.log,
   });
+  const autoRetry = new AutoRetry({
+    db: opts.db,
+    store: opts.store,
+    repo: sessionRepo,
+    inbox,
+    settings: () => opts.settings.get(),
+    send: (id, input) => sessions.send(id, { input, whenBusy: "queue" }, "codeden"),
+    ...opts.autoRetry,
+    log: opts.log,
+  });
   const orchestration = new OrchestrationService({
     db: opts.db,
     store: opts.store,
@@ -452,6 +462,8 @@ export function createServices(opts: ServicesOptions): AppServices {
     settings: opts.settings,
     runner: opts.runner,
     artifacts,
+    // A usage limit's switch and the automatic retry never continue one failed turn twice.
+    continuations: autoRetry,
     github: opts.orchestration?.github ?? new GithubServicePort(github),
     trustedAuthors,
     automation: opts.orchestration?.automation ?? automations,
@@ -623,16 +635,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     }),
     providerHistory,
     checksLoop,
-    autoRetry: new AutoRetry({
-      db: opts.db,
-      store: opts.store,
-      repo: sessionRepo,
-      inbox,
-      settings: () => opts.settings.get(),
-      send: (id, input) => sessions.send(id, { input, whenBusy: "queue" }, "codeden"),
-      ...opts.autoRetry,
-      log: opts.log,
-    }),
+    autoRetry,
     configFiles: new ConfigFiles({
       projects,
       home: userHome,

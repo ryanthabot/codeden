@@ -18,7 +18,7 @@ import { projectDefaultProvider } from "../projects/project-config";
 import type { ProjectService } from "../projects/project-service";
 import { effortFor, findModel } from "../providers/model-choice";
 import type { RunnerPort } from "../runner-port";
-import { continueMessage } from "../sessions/auto-retry";
+import { type ContinuationOwner, continueMessage } from "../sessions/auto-retry";
 import type { SessionRepo } from "../sessions/repo";
 import type { SessionService } from "../sessions/session-service";
 import {
@@ -45,6 +45,12 @@ export interface RoleLimitSwitchDeps {
   runner: Pick<RunnerPort, "providers">;
   /** Sending a message again on the same session, and changing its model in place. */
   sessions: Pick<SessionService, "update" | "adoptQueued">;
+  /**
+   * Who continues a failed turn. The switch holds the turn while it decides (its readiness
+   * check and model update are asynchronous), then says whether it took it over or not, so the
+   * automatic retry never sends a second continuation for the same failure.
+   */
+  continuations?: ContinuationOwner;
   /**
    * Ids of the providers that can run new work now (installed and signed in). Without it, or
    * when it fails, every loaded provider counts as ready.
@@ -145,10 +151,25 @@ export class RoleLimitSwitch {
           at: { threadId: event.threadId, turnId: event.turnId },
           error: event.error,
         });
+        // Held before any await: the automatic retry must not send its continuation while this
+        // switch is still deciding (a reset already past makes its timer due at once).
+        this.deps.continuations?.hold(session.id, event.turnId);
         this.work = this.work
-          .then(() => this.switch(session.id))
-          .catch((error) => this.deps.log?.(`provider switch: ${errorMessage(error)}`))
+          .then(async () => {
+            const taken = await this.switch(session.id);
+            if (taken) this.deps.continuations?.takenOver(session.id, event.turnId);
+            else this.deps.continuations?.release(session.id, event.turnId);
+          })
+          .catch((error) => {
+            this.deps.continuations?.release(session.id, event.turnId);
+            this.deps.log?.(`provider switch: ${errorMessage(error)}`);
+          })
           .finally(() => this.hits.delete(session.id));
+      } else if (e.type === "session.updated") {
+        // A stopped or archived session is not tried again when its limit resets (a new
+        // message or Stop ends the wait, as it ends the automatic retry).
+        const updated = (e.payload as { session: Session }).session;
+        if (updated.status === "stopped" || updated.archivedAt) this.cancelWaiting(e.sessionId);
       }
     }
   }
@@ -218,11 +239,12 @@ export class RoleLimitSwitch {
     return list.filter((t, i) => list.findIndex((x) => sameTarget(x, t)) === i);
   }
 
-  private async switch(sessionId: string): Promise<void> {
+  /** Move the session on, and say whether it continued the failed turn itself. */
+  private async switch(sessionId: string): Promise<boolean> {
     const found = this.deps.repo.find(sessionId);
     const session = found?.session;
     const hit = this.hits.get(sessionId);
-    if (!session || session.archivedAt || !hit) return;
+    if (!session || session.archivedAt || !hit) return false;
     const now = this.deps.now?.() ?? Date.now();
     const current: ModelTarget = { provider: session.provider, model: session.model };
     const earlier = found.startMeta?.fallback ?? null;
@@ -243,7 +265,7 @@ export class RoleLimitSwitch {
     });
     if (!next) {
       if (role) this.allLimited(session, current, fallback, hit);
-      return;
+      return false;
     }
     const effort = effortFor(
       providers.find((p) => p.id === next.provider),
@@ -276,7 +298,7 @@ export class RoleLimitSwitch {
             from: "codeden",
           },
         ]);
-      return;
+      return true;
     }
     try {
       const created = await this.deps.roles.fallBack(session, {
@@ -290,6 +312,7 @@ export class RoleLimitSwitch {
     } finally {
       this.hits.delete(sessionId);
     }
+    return true;
   }
 
   /**

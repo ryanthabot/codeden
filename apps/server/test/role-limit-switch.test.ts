@@ -40,6 +40,7 @@ function env(opts: { providers?: ProviderInfo[]; settings?: string[]; clock?: ()
   const updates: { id: string; req: unknown }[] = [];
   const queued: unknown[] = [];
   const timers: { fn: () => void; ms: number }[] = [];
+  const cleared: unknown[] = [];
   const fallBack = vi.fn(async () => undefined);
   const switcher = new RoleLimitSwitch({
     store: { append: (events: unknown[]) => void appended.push(...events) } as never,
@@ -83,7 +84,7 @@ function env(opts: { providers?: ProviderInfo[]; settings?: string[]; clock?: ()
       timers.push({ fn, ms });
       return timers.length - 1;
     },
-    clearTimer: () => {},
+    clearTimer: (handle: unknown) => void cleared.push(handle),
   });
   return {
     switcher,
@@ -92,6 +93,7 @@ function env(opts: { providers?: ProviderInfo[]; settings?: string[]; clock?: ()
     updates,
     queued,
     timers,
+    cleared,
     fallBack,
     meta: () => meta,
   };
@@ -161,5 +163,24 @@ describe("RoleLimitSwitch", () => {
     await settle();
     expect(e.updates.at(-1)).toEqual({ id: "s1", req: { model: "a", effort: null } });
     expect(e.queued.length).toBe(before + 1);
+  });
+
+  it("stops waiting for a reset when the session is stopped", async () => {
+    const e = env({});
+    e.switcher.sending(session(), input, "user");
+    e.switcher.onEvents([failed(later(60_000))]);
+    await e.switcher.idle();
+    // b fails as well: every model is limited, so the message waits for the earliest reset.
+    e.switcher.onEvents([failed(later(120_000))]);
+    await e.switcher.idle();
+    expect(e.timers.length).toBe(1);
+    e.switcher.onEvents([
+      {
+        type: "session.updated",
+        sessionId: "s1",
+        payload: { session: session({ status: "stopped" }) },
+      } as unknown as RawEventEnvelope,
+    ]);
+    expect(e.cleared).toEqual([0]);
   });
 });

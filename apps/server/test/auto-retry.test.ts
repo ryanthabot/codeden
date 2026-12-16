@@ -280,6 +280,26 @@ describe("AutoRetry", () => {
     expect(runFailed()).toEqual([]);
   });
 
+  it("waits for a provider switch deciding the same turn, then continues if it let go", async () => {
+    const id = newSession();
+    const turnId = failTurn(id, transient);
+    await until(() => retry.pending().includes(id));
+    retry.hold(id, turnId);
+    expect(retry.pending()).not.toContain(id);
+    retry.release(id, turnId);
+    await until(() => sent.length === 1);
+  });
+
+  it("never continues a turn a provider switch took over", async () => {
+    const id = newSession();
+    const turnId = failTurn(id, transient);
+    await until(() => retry.pending().includes(id));
+    retry.hold(id, turnId);
+    retry.takenOver(id, turnId);
+    await wait(50);
+    expect(sent).toHaveLength(0);
+  });
+
   it("fails at once when switched off", async () => {
     settings = { ...settings, sessions: { ...settings.sessions, autoRetry: false } };
     const id = newSession();
