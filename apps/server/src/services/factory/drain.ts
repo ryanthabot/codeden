@@ -74,8 +74,10 @@ function stillInFlight(
   // A revert whose CI on the default branch never reported: the user was asked to look.
   if (unverifiedRevert(item)) return false;
   if (MOVING.includes(item.stage)) return !waitsForPersonsMerge(item, facts.limits);
-  // A held one (`hold.ts`) stays parked, so it never holds the drain up.
-  if (item.stage === "backlog") return queued && !itemHeld(ctx, item);
+  // A held one (`hold.ts`) stays parked, so it never holds the drain up: not in the queue,
+  // and not a failed item the loop would otherwise put back.
+  if (itemHeld(ctx, item)) return false;
+  if (item.stage === "backlog") return queued;
   if (item.stage !== "failed" || !recoverable(item)) return false;
   return awaitedProvider(ctx, item, facts.available) === undefined;
 }

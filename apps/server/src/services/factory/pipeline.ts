@@ -9,6 +9,7 @@ import { badRequest, errorMessage } from "../errors";
 import { type FactoryContext, raiseInbox } from "./context";
 import { fixStep, implementStep } from "./prompts";
 import { SPEC_AWAITS_APPROVAL } from "./prompts-spec";
+import { redactDetail } from "./redact";
 import { approvalOnSubmit, raiseSpecInbox, specGateOn, specPending } from "./spec-approval";
 
 /**
@@ -88,12 +89,20 @@ export async function reportReproduction(
   if (item.investigation) {
     return { recorded: false, next: `Already recorded. Carry on:\n\n${fixStep(item)}` };
   }
+  // The report is agent text: a failing command's output can hold tokens, so every field is
+  // redacted once, here, before it is stored or posted.
+  const summary = redactDetail(report.summary).slice(0, 2_000);
+  const steps = report.steps === undefined ? undefined : redactDetail(report.steps);
+  const evidence = report.evidence === undefined ? undefined : redactDetail(report.evidence);
+  const testPath = report.testPath?.trim()
+    ? redactDetail(report.testPath.trim()).slice(0, 500)
+    : null;
   const investigation: Investigation = {
     kind: "reproduction",
     outcome: report.reproduced ? "reproduced" : "not_reproduced",
-    summary: report.summary,
-    details: details(["Steps", report.steps], ["Output", report.evidence]),
-    testPath: report.testPath?.trim() || null,
+    summary,
+    details: details(["Steps", steps], ["Output", evidence]),
+    testPath,
     at: ctx.now().toISOString(),
   };
   if (!report.reproduced) {
@@ -101,14 +110,12 @@ export async function reportReproduction(
       ctx,
       item,
       investigation,
-      `Could not reproduce: ${report.summary}`,
+      `Could not reproduce: ${summary}`,
       [
         "**CodeDen software factory**: I could not reproduce this.",
         "",
-        report.summary,
-        report.steps
-          ? `\n<details><summary>What I tried</summary>\n\n${report.steps}\n\n</details>`
-          : "",
+        summary,
+        steps ? `\n<details><summary>What I tried</summary>\n\n${steps}\n\n</details>` : "",
         "",
         "Please add what's missing (versions, exact steps, expected and actual behaviour). A maintainer can then retry it from CodeDen.",
       ].join("\n"),
@@ -123,10 +130,10 @@ export async function reportReproduction(
     ctx,
     item,
     [
-      `**CodeDen software factory**: reproduced. ${report.summary}`,
+      `**CodeDen software factory**: reproduced. ${summary}`,
       investigation.testPath ? `\nReproduction: \`${investigation.testPath}\`` : "",
-      report.evidence
-        ? `\n<details><summary>Failing output</summary>\n\n\`\`\`text\n${report.evidence.replace(/```/g, "ʼʼʼ").slice(0, 6_000)}\n\`\`\`\n\n</details>`
+      evidence
+        ? `\n<details><summary>Failing output</summary>\n\n\`\`\`text\n${evidence.replace(/```/g, "ʼʼʼ").slice(0, 6_000)}\n\`\`\`\n\n</details>`
         : "",
       "\nNext: Create fix.",
     ].join("\n"),
@@ -157,11 +164,16 @@ export async function submitAnalysis(
       return { recorded: false, next: `Already recorded. ${SPEC_AWAITS_APPROVAL}` };
     return { recorded: false, next: `Already recorded. Carry on:\n\n${implementStep(item)}` };
   }
+  // As in reportReproduction: the summary, the spec and the criteria are agent text, redacted
+  // once before they are stored in the item or posted to the issue.
+  const summary = redactDetail(report.summary).slice(0, 2_000);
+  const spec = report.spec === undefined ? null : redactDetail(report.spec).trim().slice(0, 12_000);
+  const criteria = report.acceptanceCriteria?.map((c) => redactDetail(c).slice(0, 500));
   const investigation: Investigation = {
     kind: "analysis",
     outcome: report.decision,
-    summary: report.summary,
-    details: report.spec?.trim().slice(0, 12_000) || null,
+    summary,
+    details: spec || null,
     testPath: null,
     at: ctx.now().toISOString(),
   };
@@ -171,11 +183,11 @@ export async function submitAnalysis(
       ctx,
       item,
       investigation,
-      `${label}: ${report.summary}`,
+      `${label}: ${summary}`,
       [
         `**CodeDen software factory**: analyzed, and not building it. **${label}.**`,
         "",
-        report.summary,
+        summary,
         "",
         "A maintainer can retry it from CodeDen once that changes.",
       ].join("\n"),
@@ -193,7 +205,7 @@ export async function submitAnalysis(
   const updated = ctx.store.updateItem(item.id, (i) => ({
     ...i,
     investigation,
-    acceptanceCriteria: report.acceptanceCriteria ?? i.acceptanceCriteria,
+    acceptanceCriteria: criteria ?? i.acceptanceCriteria,
     specApproval: approvalOnSubmit(ctx, i, gated),
     note: gated ? "Waiting for you to approve the spec" : null,
   }));
@@ -201,7 +213,7 @@ export async function submitAnalysis(
     ctx,
     item,
     [
-      `**CodeDen software factory**: ${revising ? "revised the analysis" : "analyzed"}. ${report.summary}`,
+      `**CodeDen software factory**: ${revising ? "revised the analysis" : "analyzed"}. ${summary}`,
       "",
       "<details><summary>Spec</summary>",
       "",

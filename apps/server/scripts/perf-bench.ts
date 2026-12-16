@@ -4,6 +4,7 @@
  *
  *   pnpm perf                       # 5, 15 and 30 sessions
  *   pnpm perf -- --sessions 5,15     # fewer points, a quick check
+ *   pnpm perf -- --sessions 5 15     # the same: PowerShell splits an unquoted 5,15
  *   pnpm --silent perf -- --json    # one JSON document, to diff two runs (silent: no pnpm banner)
  *
  * It starts the real server and runner with the Fake provider and one temporary git project
@@ -19,6 +20,7 @@ import os from "node:os";
 import { readLiveRunnerLock } from "../src";
 import { NoopUtilityService } from "../src/services/utility";
 import { startHarness } from "../test/support/harness";
+import { sessionCounts } from "./perf-options";
 
 interface Point {
   sessions: number;
@@ -43,16 +45,8 @@ interface Report {
 
 const args = process.argv.slice(2);
 const flag = (name: string) => args.includes(`--${name}`);
-const option = (name: string, fallback: string) => {
-  const at = args.indexOf(`--${name}`);
-  return at === -1 ? fallback : (args[at + 1] ?? fallback);
-};
 
-const counts = option("sessions", "5,15,30")
-  .split(",")
-  .map((n) => Number(n.trim()))
-  .filter((n) => Number.isInteger(n) && n > 0)
-  .sort((a, b) => a - b);
+const counts = sessionCounts(args);
 if (counts.length === 0)
   throw new Error("--sessions needs at least one positive number, e.g. 5,15,30");
 const JSON_OUT = flag("json");

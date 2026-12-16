@@ -101,9 +101,10 @@ afterEach(async () => {
   for (const dir of temps.splice(0)) await removeTree(dir);
 });
 
-// Each case creates and migrates SQLite databases through every migration; on a busy Windows
-// runner that has taken longer than the default 5 s.
-describe("migrations", { timeout: 30_000 }, () => {
+// Each case creates and migrates SQLite databases through every migration; on a busy CI runner
+// one has taken almost 40 s, so keep the room the process-heavy suites get instead of a lower
+// timeout of our own.
+describe("migrations", { timeout: 120_000 }, () => {
   it("chain in timestamp order: GitHub sync, orchestration, usage ledger, factory loop, automations", () => {
     expect(names).toEqual([...names].sort());
     const at = (suffix: string) => names.findIndex((n) => n.endsWith(suffix));

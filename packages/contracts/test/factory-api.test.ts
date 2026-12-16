@@ -49,6 +49,7 @@ const item: FactoryItem = {
   area: "features",
   acceptanceCriteria: ["Counter increments"],
   score: 0.8,
+  dueAt: null,
   stage: "verifying",
   type: "feature",
   classification: {

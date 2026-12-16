@@ -144,6 +144,7 @@ function work(w: FixtureWorkItem, limits?: Pick<FactoryLimits, "itemBudget">): F
     issue: w.issue,
     pr: w.pr,
     score: w.score ?? null,
+    dueAt: null,
     sessionId: w.sessionId ?? null,
     reviewerSessionId: null,
     activeSessionId: w.sessionId ?? null,
@@ -611,6 +612,7 @@ export function mockFactoryApi(world: MockWorld): FactoryApi {
       admittedBy: "user",
     }),
     setType: async (id, req) => ({ ...item(id, req.itemId), type: req.type }),
+    setDue: async (id, req) => ({ ...item(id, req.itemId), dueAt: req.dueAt }),
     retry: async (id, itemId, opts) => {
       const it = item(id, itemId);
       const open = it.pr?.state === "open" || it.pr?.state === "draft";

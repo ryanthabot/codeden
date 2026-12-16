@@ -1,6 +1,7 @@
 import type { FactoryAllowLargeChangeRequest, FactoryItem } from "@codeden/contracts";
 import { conflict, notFound } from "../errors";
 import type { FactoryContext } from "./context";
+import { redactDetail } from "./redact";
 import { recordDecision } from "./unattended";
 
 /**
@@ -48,10 +49,13 @@ export function allowLargeChange(
   if (item.stage === "failed" && !sizeFailed) {
     throw conflict(`Item ${item.id} didn't fail on size: ${item.reason ?? ""}`, "not_size");
   }
-  recordLargeChange(ctx, item, req.reason);
+  // The reason is agent text that reaches the item view, the inbox and the digest: redacted
+  // once, here, before either the decision record or the item keeps it.
+  const reason = redactDetail(req.reason);
+  recordLargeChange(ctx, item, reason);
   return ctx.store.updateItem(item.id, (i) => ({
     ...i,
-    largeChange: req.reason,
+    largeChange: reason,
     stage: "verifying",
     reason: null,
     finishedAt: null,

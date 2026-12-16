@@ -239,6 +239,8 @@ export const FactoryItem = z.object({
   acceptanceCriteria: z.array(z.string()),
   /** Priority, 0..1 (higher first); null for issues, which queue in order of arrival. */
   score: z.number().min(0).max(1).nullable(),
+  /** When the work is due (ISO timestamp); null if undated. Owner-set or parsed from the issue. */
+  dueAt: Timestamp.nullable().default(null),
   stage: FactoryItemStage,
   /** The pipeline (bug, feature, docs); null until classified. */
   type: WorkType.nullable().default(null),
@@ -910,6 +912,8 @@ export const FactoryWorkItem = z.object({
   issue: GitHubIssueRef.nullable(),
   pr: GitHubPrRef.nullable(),
   score: z.number().nullable(),
+  /** When the work is due (ISO timestamp); null if undated. */
+  dueAt: Timestamp.nullable().default(null),
   /** The builder session. */
   sessionId: Id.nullable(),
   /** The independent reviewer's session, once there is one. */

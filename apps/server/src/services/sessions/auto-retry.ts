@@ -41,9 +41,9 @@ export interface PlanOptions {
  * Decide, from a session and its root turns (newest first), whether its last turn is retried
  * and when. Only an idle agent session whose last root turn, a work turn (never a compaction),
  * failed for a passing reason qualifies (`awaitsRetryDecision`); `attempt` counts the
- * consecutive such failures. A transient
- * failure waits `delaysMs[attempt - 1]` after the turn ended, a usage limit until `retryAt`
- * plus the margin. Past the last delay, without a reset time, or switched off: give up. Pure.
+ * consecutive such failures. A transient or provider-unavailable failure waits
+ * `delaysMs[attempt - 1]` after the turn ended, a usage limit until `retryAt` plus the margin.
+ * Past the last delay, without a reset time, or switched off: give up. Pure.
  */
 export function planRetry(
   session: Session,
@@ -113,9 +113,11 @@ export function continueMessage(error: ErrorInfo): string {
   const reason =
     error.kind === "usage_limit"
       ? "usage limit reached"
-      : error.message.length > 160
-        ? `${error.message.slice(0, 157)}...`
-        : error.message;
+      : error.kind === "provider_unavailable"
+        ? "provider endpoint unavailable"
+        : error.message.length > 160
+          ? `${error.message.slice(0, 157)}...`
+          : error.message;
   return `Previous turn stopped (${reason}); continue where you left off.`;
 }
 
@@ -136,13 +138,13 @@ export interface AutoRetryDeps {
 /**
  * Automatic retries for agent sessions (§7.3 `ErrorInfo.kind`). A root turn that failed for a
  * passing reason leaves the session idle with no inbox item (the reducer, `awaitsRetryDecision`);
- * this service then continues it with a `codeden` message after a backoff (transient: 20 s,
- * 90 s, 5 min, at most three in a row) or a minute after a usage limit resets, and says so in
- * the transcript. A user message or Stop cancels a pending retry. When the retries run out, or
- * `sessions.autoRetry` is off, the session fails as it always did: `failed` with a `run_failed`
- * inbox item (and the PM notices that come from it). Pending retries are derived from the turns
- * and sessions tables, so a server restart picks them up again. Orchestrator and PM sessions
- * are never retried here.
+ * this service then continues it with a `codeden` message after a backoff (transient or an
+ * unavailable provider endpoint: 20 s, 90 s, 5 min, at most three in a row) or a minute after a
+ * usage limit resets, and says so in the transcript. A user message or Stop cancels a pending
+ * retry. When the retries run out, or `sessions.autoRetry` is off, the session fails as it always
+ * did: `failed` with a `run_failed` inbox item (and the PM notices that come from it). Pending
+ * retries are derived from the turns and sessions tables, so a server restart picks them up
+ * again. Orchestrator and PM sessions are never retried here.
  */
 export class AutoRetry implements ContinuationOwner {
   private readonly timers = new Map<string, { turnId: string; timer: NodeJS.Timeout }>();
