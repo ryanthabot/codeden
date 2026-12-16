@@ -309,6 +309,60 @@ describe("factory secrets", () => {
     expect(prompt).not.toContain(SECRET);
   });
 
+  it("redacts the scout's filed issue text where it is posted and stored", async () => {
+    env = createFactoryEnv();
+    await env.factory.setMode(env.project.id, {
+      mode: "dark_factory",
+      limits: { ...env.project.factoryLimits, autoMerge: true },
+      tuning: { minBacklog: 2 },
+    } as Parameters<FactoryEnv["factory"]["setMode"]>[1]);
+    await tick();
+    const scout = env.repo.get(
+      (await env.factory.status(env.project.id)).scout?.sessionId as string,
+    );
+    const request = {
+      title: `Rotate the leaked token ${SECRET}`,
+      summary: `src/auth.ts:12 logs ${SECRET}`,
+      type: "bug" as const,
+      priority: "normal" as const,
+      acceptanceCriteria: [`The client never logs ${SECRET}`],
+    };
+    const filed = await env.factory.fileIssue(scout, request);
+
+    const posted = env.gh.issues.find((i) => i.number === filed.issue?.number);
+    const saved = JSON.stringify(env.factory.data.item(filed.itemId));
+    for (const text of [posted?.title ?? "", posted?.body ?? "", saved]) {
+      expect(text).toContain("[redacted]");
+      expect(text).not.toContain(SECRET);
+    }
+    // What it is about stays readable.
+    expect(posted?.body).toContain("src/auth.ts:12");
+
+    // A retry of the same call (its answer never arrived) returns the filed issue, not a new one:
+    // the dedupe compares the same redacted title that was stored.
+    const retried = await env.factory.fileIssue(scout, request);
+    expect(retried.itemId).toBe(filed.itemId);
+    expect(env.gh.issues.filter((i) => i.title.includes("Rotate the leaked token"))).toHaveLength(
+      1,
+    );
+
+    // Ordinary text is posted and stored as the scout wrote it.
+    const plain = await env.factory.fileIssue(scout, {
+      title: "Add a keyboard shortcut",
+      summary: "No way to open the palette from the keyboard",
+      type: "feature",
+      priority: "normal",
+      acceptanceCriteria: ["Ctrl+K opens the palette"],
+    });
+    const plainPosted = env.gh.issues.find((i) => i.number === plain.issue?.number);
+    expect(plainPosted?.title).toBe("Add a keyboard shortcut");
+    expect(plainPosted?.body ?? "").toContain("No way to open the palette from the keyboard");
+    expect(plainPosted?.body ?? "").toContain("- [ ] Ctrl+K opens the palette");
+    expect(env.factory.data.item(plain.itemId)?.summary).toBe(
+      "No way to open the palette from the keyboard",
+    );
+  });
+
   it("redacts a secret a reviewer quotes from its checks, reason and the PR comment", async () => {
     env = createFactoryEnv();
     await enable({ maxReviewRounds: 1 });
