@@ -58,6 +58,8 @@ function gitScripts(cmd: SimpleCommand, args: string[]): InlineScript[] {
     const value = GIT_ENV.exec(assign)?.[1];
     if (value) out.push(line(value, expands(cmd, assign)));
   }
+  /** Plain `-c alias.<name>=<git command>` settings: git expands them into another git command. */
+  const aliases = new Map<string, string>();
   let i = 0;
   for (; i < args.length && args[i]?.startsWith("-"); i += 1) {
     const option = args[i] as string;
@@ -65,11 +67,27 @@ function gitScripts(cmd: SimpleCommand, args: string[]): InlineScript[] {
     const attached = /^-c(.+)$/s.exec(option)?.[1];
     if (!GIT_VALUED.has(option) && attached === undefined) continue;
     if (attached === undefined) i += 1;
-    const setting = option.startsWith("-c") ? GIT_RUNS.exec(attached ?? args[i] ?? "") : null;
-    if (setting) out.push(line(setting[1] as string, expands(cmd, args[i] as string)));
+    const value = attached ?? args[i] ?? "";
+    const runs = option.startsWith("-c") ? GIT_RUNS.exec(value) : null;
+    if (runs) out.push(line(runs[1] as string, expands(cmd, value)));
+    const alias = /^alias\.([\w.-]+)=(.+)$/s.exec(value);
+    if (alias && !(alias[2] as string).startsWith("!"))
+      aliases.set((alias[1] as string).toLowerCase(), alias[2] as string);
   }
   const sub = args[i]?.toLowerCase() ?? "";
   const rest = args.slice(i + 1);
+  const alias = aliases.get(sub);
+  if (alias) {
+    // The alias's own arguments follow the command it expands to.
+    const words = [alias, ...rest];
+    const written = words.flatMap((w) => w.split(/\s+/));
+    out.push(
+      line(
+        ["git", ...words].join(" "),
+        written.some((w) => expands(cmd, w)),
+      ),
+    );
+  }
   const exec = GIT_EXEC[sub];
   for (const [k, arg] of rest.entries()) {
     if (!exec) break;

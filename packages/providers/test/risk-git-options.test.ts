@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import { classifyCommand, type RiskContext } from "../src/policy/risk";
+
+/**
+ * #199: git global options that take a value, `-c` aliases and long-option prefixes must not
+ * hide the command git really runs from the risk classifier.
+ */
+
+const posix: RiskContext = {
+  cwd: "/work/repo",
+  platform: "linux",
+  home: "/home/me",
+  tempRoots: ["/tmp"],
+};
+const own = "codeden/fix-login-ab12";
+const mine: RiskContext = {
+  ...posix,
+  ownBranch: own,
+  currentBranch: () => own,
+  upstreamBranch: () => own,
+};
+
+const action = (command: string, ctx: RiskContext = posix) => {
+  const r = classifyCommand(command, ctx);
+  return r.risky ? r.action : null;
+};
+
+describe("git global options that take a value", () => {
+  it("skips the value of --namespace and --exec-path, like -C and -c", () => {
+    expect(action("git --namespace ns push --force origin main")).toBe("git_destructive");
+    expect(action("git --exec-path /tmp/x push --force origin main")).toBe("git_destructive");
+    expect(action('git --namespace ns config --global core.pager "less"')).toBe("outside_worktree");
+    expect(action("git --exec-path /tmp/x config --global user.name x")).toBe("outside_worktree");
+  });
+
+  it("reads a glued -C as another directory", () => {
+    // /tmp is a writable root, so no folder check catches this: only reading the glued -C as
+    // elsewhere keeps a lease force-push from passing as the session's own branch.
+    expect(action("git -C /tmp/x push --force-with-lease", mine)).toBe("git_destructive");
+    expect(action("git -C/tmp/x push --force-with-lease", mine)).toBe("git_destructive");
+  });
+});
+
+describe("git -c aliases", () => {
+  it("judges a plain alias as the git command it expands to", () => {
+    expect(action("git -c 'alias.x=branch -D' x foo")).toBe("git_destructive");
+    expect(action("git -c alias.p=push p --force origin main")).toBe("git_destructive");
+  });
+
+  it("keeps a reading alias safe and ! aliases running as a shell", () => {
+    expect(action("git -c alias.s=status s")).toBeNull();
+    expect(action("git -c 'alias.rm=!rm -rf /' rm")).toBe("outside_worktree");
+  });
+});
+
+describe("git long-option prefixes", () => {
+  it("reads the unambiguous prefixes git accepts", () => {
+    expect(action("git branch --del --forc b")).toBe("git_destructive");
+    expect(action("git tag --del v1")).toBe("git_destructive");
+    expect(action("git config --glob user.name x")).toBe("outside_worktree");
+    expect(action("git config --sys core.autocrlf true")).toBe("outside_worktree");
+  });
+
+  it("keeps plain deletes and reads safe", () => {
+    expect(action("git branch --del tmp/spike")).toBeNull();
+    expect(action("git tag --lis v1")).toBeNull();
+    expect(action("git config --glob --get user.name")).toBeNull();
+  });
+});
