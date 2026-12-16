@@ -2,12 +2,14 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ReviewVerdict } from "@codeden/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { runTool } from "../src/services/exec";
 import type { FactoryContext } from "../src/services/factory/context";
 import { runAudit } from "../src/services/factory/outcomes";
+import { stuckDecisionId } from "../src/services/factory/stuck";
 import { createFactoryEnv, type FactoryEnv } from "./support/factory-env";
-import { factorySteps } from "./support/factory-steps";
+import { APPROVE, factorySteps } from "./support/factory-steps";
 import { removeTree } from "./support/remove-tree";
 
 /**
@@ -127,5 +129,54 @@ describe("the audit of a head before an update-branch", () => {
     // The audit result of the old head is the new head's too: it doesn't run again.
     expect(audits()).toHaveLength(1);
     expect(item(id).nudges[`head_${head}`]).toBeTruthy();
+  });
+});
+
+/**
+ * A revert opened through the GitHub API reaches verification with a pull request and no
+ * builder, and a builder session that is gone leaves no worktree either: nowhere for the audit
+ * to run. With an audit configured, the security check then waits on it forever, so once CI had
+ * its grace the item must be marked stuck for a person instead of holding its issue.
+ */
+describe("the audit with no builder worktree", () => {
+  let env: FactoryEnv;
+  afterEach(() => env?.close());
+  const { item, tick, enable } = factorySteps(() => env);
+
+  it("marks a revert stuck after the CI grace instead of waiting forever", async () => {
+    env = createFactoryEnv();
+    await enable("dark_factory", { tuning: { auditCommand: "fake-audit" } });
+    const pr = env.gh.openPr({
+      sessionId: null,
+      title: 'Revert "Add a counter"',
+      files: ["src/counter.ts", "test/counter.test.ts"],
+      checks: "success",
+    });
+    const head = pr.headSha as string;
+    const at = env.now().toISOString();
+    const created = env.factory.data.createItem({
+      projectId: env.project.id,
+      workKey: `factory:revert:${pr.ref.number}`,
+      title: 'Revert "Add a counter"',
+      summary: "CI on main failed after #3 was merged",
+      source: "revert",
+      stage: "verifying",
+      type: "bug",
+      pr: pr.ref,
+      // An exact revert: its automated check approves the head, so the audit is the only wait.
+      agentReview: true,
+      review: ReviewVerdict.parse(APPROVE),
+      nudges: { verifying: at, [`verdict_${head}`]: at },
+    });
+    await tick();
+    const security = () => item(created.id).checks.find((c) => c.name === "security");
+    expect(security()).toMatchObject({ state: "pending", detail: "Audit not run yet" });
+    // Past the CI grace the audit still has nowhere to run: the item must not wait forever.
+    env.clock.offsetMs += 61_000;
+    await tick();
+    expect(item(created.id)).toMatchObject({ stage: "failed", failureKind: "stuck" });
+    expect(item(created.id).reason).toMatch(/audit/i);
+    // The owner hears about it: a dark factory records it as a decision for the user.
+    expect(env.inbox.find(stuckDecisionId(created.id))?.status).toBe("open");
   });
 });
