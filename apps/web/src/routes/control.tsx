@@ -4,8 +4,10 @@ import type {
   ControlProject,
   ControlStuck,
   ControlWentLive,
+  IncomeGoalStatus,
   ScorecardDays,
 } from "@codeden/contracts";
+import { incomeGoalProgress } from "@codeden/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -16,16 +18,20 @@ import {
   LayoutDashboard,
   RefreshCw,
   Rocket,
+  Target,
   TriangleAlert,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { Segmented } from "@/components/automations/form-bits";
 import { EmptyState, ProviderMark, SectionLabel } from "@/components/common/bits";
 import { isHidden } from "@/components/composer/model-picker/hidden";
 import { useHiddenModels } from "@/components/composer/model-picker/use-model-settings";
 import { LiveBadge, ProofLine } from "@/components/control/proof-row";
 import type { ProviderNames } from "@/components/factory/scorecard";
+import { useSettings } from "@/components/settings/settings-ui";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -38,6 +44,7 @@ import {
 import { PROVIDER_NAMES, percent } from "@/components/usage/format";
 import { useClient } from "@/lib/api";
 import { controlKeys, useControlModelScores } from "@/lib/control";
+import { formatDateTime } from "@/lib/format";
 import { useSnapshotData } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "./page-header";
@@ -290,6 +297,156 @@ function Loading() {
   );
 }
 
+function statusText(status: IncomeGoalStatus): string {
+  if (status.state === "unset") return "No goal set.";
+  if (status.state === "unknown") {
+    if (status.reason === "missing") return "Source value missing or not updated.";
+    return "Source is stale (not updated recently).";
+  }
+  return "";
+}
+
+function IncomeGoalCard() {
+  const { settings, update } = useSettings();
+  const income = settings.incomeGoal;
+
+  const status = useMemo<IncomeGoalStatus>(() => incomeGoalProgress(income), [income]);
+
+  const [amount, setAmount] = useState<string>("");
+  const [currency, setCurrency] = useState<string>("USD");
+  const [sourceLabel, setSourceLabel] = useState<string>("");
+  const [currentValue, setCurrentValue] = useState<string>("");
+  const [staleAfterDays, setStaleAfterDays] = useState<string>("30");
+
+  const loaded = income != null;
+  if (loaded && amount === "" && income.amount != null) setAmount(String(income.amount));
+  if (loaded && currency === "USD" && income.currency && income.currency !== "USD")
+    setCurrency(income.currency);
+  if (loaded && sourceLabel === "" && income.sourceLabel) setSourceLabel(income.sourceLabel);
+  if (loaded && currentValue === "" && income.currentValue != null)
+    setCurrentValue(String(income.currentValue));
+  if (loaded && staleAfterDays === "30" && income.staleAfterDays)
+    setStaleAfterDays(String(income.staleAfterDays));
+
+  function saveGoal() {
+    const amt = amount.trim() === "" ? null : Number(amount);
+    const curVal = currentValue.trim() === "" ? null : Number(currentValue);
+    const days = Number(staleAfterDays) || 30;
+    update({
+      incomeGoal: {
+        amount: amt == null || Number.isNaN(amt) ? null : Math.max(0, amt),
+        currency: currency.trim() || "USD",
+        sourceLabel: sourceLabel.trim(),
+        currentValue: curVal == null || Number.isNaN(curVal) ? null : curVal,
+        lastUpdatedAt: curVal != null ? new Date().toISOString() : (income.lastUpdatedAt ?? null),
+        staleAfterDays: Math.min(365, Math.max(1, Math.floor(days))),
+        period: "monthly",
+      },
+    });
+  }
+
+  return (
+    <div className="rounded-xl border bg-card p-4 shadow-sm" data-testid="control-income-goal">
+      <div className="mb-3 flex items-center gap-2">
+        <Target className="size-5 text-muted-foreground" />
+        <h2 className="text-lg font-semibold">Income goal (monthly)</h2>
+      </div>
+      <p className="mb-4 text-sm text-muted-foreground">
+        Set a monthly income goal and paste/update the current figure from a source you control.
+        CodeDen does not fetch income automatically.
+      </p>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-1">
+          <Label htmlFor="ig-amount">Goal amount</Label>
+          <Input
+            id="ig-amount"
+            type="number"
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+            placeholder="e.g. 10000"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="ig-currency">Currency</Label>
+          <Input
+            id="ig-currency"
+            value={currency}
+            onChange={(e) => setCurrency(e.target.value)}
+            placeholder="USD"
+          />
+        </div>
+        <div className="space-y-1 sm:col-span-2">
+          <Label htmlFor="ig-source">Source label</Label>
+          <Input
+            id="ig-source"
+            value={sourceLabel}
+            onChange={(e) => setSourceLabel(e.target.value)}
+            placeholder='e.g. "Stripe dashboard (manual)"'
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="ig-current">Current value (from source)</Label>
+          <Input
+            id="ig-current"
+            type="number"
+            value={currentValue}
+            onChange={(e) => setCurrentValue(e.target.value)}
+            placeholder="Paste current amount"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="ig-stale">Stale after (days)</Label>
+          <Input
+            id="ig-stale"
+            type="number"
+            value={staleAfterDays}
+            onChange={(e) => setStaleAfterDays(e.target.value)}
+          />
+        </div>
+      </div>
+
+      <div className="mt-4 flex items-center gap-2">
+        <Button onClick={saveGoal}>Save</Button>
+      </div>
+
+      <div className="mt-6 rounded-lg border bg-muted/30 p-4">
+        <h3 className="mb-2 text-sm font-medium">Progress</h3>
+        {status.state === "unset" && <p className="text-sm text-muted-foreground">No goal set.</p>}
+        {status.state === "unknown" && (
+          <p className="text-sm text-amber-600 dark:text-amber-400">
+            Unknown — {statusText(status)}{" "}
+            {status.sourceLabel ? `(Source: ${status.sourceLabel})` : ""}
+            {status.lastUpdatedAt
+              ? ` Last updated: ${formatDateTime(status.lastUpdatedAt)}`
+              : " Never updated."}
+          </p>
+        )}
+        {status.state === "ok" && (
+          <div className="space-y-1 text-sm">
+            <p>
+              <span className="font-medium">Current:</span> {status.currency}{" "}
+              {status.current.toLocaleString()} / {status.currency} {status.goal.toLocaleString()} (
+              {status.period})
+            </p>
+            <p>
+              <span className="font-medium">Remaining:</span> {status.currency}{" "}
+              {status.remaining.toLocaleString()}
+            </p>
+            <p>
+              <span className="font-medium">Progress:</span> {status.percent}%
+            </p>
+            <p className="text-muted-foreground">
+              Source: {status.sourceLabel || "Not named"} · Last updated:{" "}
+              {status.lastUpdatedAt ? formatDateTime(status.lastUpdatedAt) : "Unknown"}
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /**
  * The control page's daily summary across projects: one screen in plain words, per project,
  * what went live, what is stuck and why, and what needs the owner's answer. A read-only
@@ -356,6 +513,7 @@ export function ControlPage() {
               ))}
             </div>
           )}
+          <IncomeGoalCard />
           <ModelScores days={days} onDays={setDays} scores={scores} names={names} />
         </div>
       </div>

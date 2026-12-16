@@ -164,6 +164,57 @@ describe("wake scheduler (§8.2 batching, debounce, loop guard)", () => {
   });
 });
 
+describe("wake scheduler failures", () => {
+  // The timer callback discards run()'s promise and only fire() is inside its try/catch, so a
+  // throw in the pre-check, onGaveUp, recordWake or the re-arm used to reject unhandled, which
+  // stops the server under Node's defaults.
+  it("catches a throw in run() instead of leaving an unhandled rejection", async () => {
+    const rejections: unknown[] = [];
+    const onRejection = (error: unknown) => void rejections.push(error);
+    process.on("unhandledRejection", onRejection);
+    try {
+      const timers: (() => void)[] = [];
+      const fired: string[] = [];
+      const logs: string[] = [];
+      let busy = true;
+      const s = new WakeScheduler(
+        async (key) => {
+          fired.push(key);
+          return busy ? "busy" : "sent";
+        },
+        {
+          debounceMs: 5_000,
+          maxBusyRetries: 0,
+          onGaveUp: () => {
+            throw new Error("onGaveUp failed");
+          },
+          log: (message) => void logs.push(message),
+          setTimer: (fn) => {
+            timers.push(fn);
+            return timers.length - 1;
+          },
+          clearTimer: () => undefined,
+        },
+      );
+      s.request("pm:p1");
+      timers[0]?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(rejections).toEqual([]);
+      // The failed wake is dropped, not stuck: the next notice arms a fresh one.
+      expect(s.isPending("pm:p1")).toBe(false);
+      expect(logs.some((line) => line.includes("onGaveUp failed"))).toBe(true);
+      busy = false;
+      s.request("pm:p1");
+      timers[1]?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(fired).toEqual(["pm:p1", "pm:p1"]);
+      expect(s.isPending("pm:p1")).toBe(false);
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
+  });
+});
+
 describe("typed notices from events (§8.2 step 4)", () => {
   const ts = "2026-11-07T10:00:00.000Z";
   const agent: Session = {

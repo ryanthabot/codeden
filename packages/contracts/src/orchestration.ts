@@ -384,3 +384,51 @@ export const ConflictRecord = z.object({
   resolvedAt: Timestamp.nullable(),
 });
 export type ConflictRecord = z.infer<typeof ConflictRecord>;
+
+// ---------------------------------------------------------------- send once (control page, #24)
+
+/** What one part of a sent instruction came back as when it was sent. */
+export const SendOncePartOutcome = z.enum([
+  "started",
+  "queued",
+  "conflict",
+  "failed",
+  "skipped",
+  "unassigned",
+]);
+export type SendOncePartOutcome = z.infer<typeof SendOncePartOutcome>;
+
+/**
+ * One part of a sent send-once instruction, as recorded when it was sent. Live state (the
+ * session's status and progress) is never stored here; it is read from the session when the
+ * send is listed, so the part is tracked until that work is done. A part with no project is
+ * kept too (`unassigned`), flagged instead of guessed or dropped.
+ */
+export const SendOnceRecordPart = z.object({
+  id: Id,
+  projectId: Id.nullable(),
+  projectName: z.string().nullable(),
+  text: z.string(),
+  title: z.string().nullable(),
+  /** The session the part started; null when it never started (conflict, failure, skipped). */
+  sessionId: Id.nullable(),
+  /** The conflict inbox item to resolve, when the part matched running work (§8.4). */
+  conflictId: Id.nullable(),
+  outcome: SendOncePartOutcome,
+  /** Why the part did not start, when it did not. */
+  error: z.string().nullable(),
+});
+export type SendOnceRecordPart = z.infer<typeof SendOnceRecordPart>;
+
+/**
+ * A send-once instruction that was sent: what it said and the parts it became. Persisted as a
+ * `send_once.created` event, so its tracking survives a restart; listed by
+ * `GET /api/orchestration/orchestrator/send-once`.
+ */
+export const SendOnceRecord = z.object({
+  id: Id,
+  originalText: z.string(),
+  parts: z.array(SendOnceRecordPart),
+  sentAt: Timestamp,
+});
+export type SendOnceRecord = z.infer<typeof SendOnceRecord>;

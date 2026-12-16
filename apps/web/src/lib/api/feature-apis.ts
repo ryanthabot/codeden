@@ -52,6 +52,10 @@ import type {
   RoleMessageResponse,
   SecretKey,
   SecretsStatus,
+  SendOncePreview,
+  SendOnceRequest,
+  SendOnceResult,
+  SendOnceTrackedRecord,
   Session,
   SessionGithubResponse,
   SkillSwitchDiff,
@@ -231,6 +235,12 @@ export interface OrchestrationApi {
     target?: OrchestrationRole;
     limit?: number;
   }): Promise<Notice[]>;
+  /** Send once (#24): split one long instruction per project for the editable preview. */
+  previewSendOnce(text: string): Promise<SendOncePreview>;
+  /** Send once (#24): start one session per edited part; unassigned parts come back flagged. */
+  sendOnce(request: SendOnceRequest): Promise<SendOnceResult>;
+  /** Send once (#24): sent instructions, newest first, with each part's live status. */
+  listSendOnce(): Promise<SendOnceTrackedRecord[]>;
 }
 
 // ------------------------------------------------------------------ GitHub (§9)

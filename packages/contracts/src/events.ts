@@ -22,7 +22,7 @@ import { CrossProjectPlan, ProjectGroup } from "./entities/project-group";
 import { Session } from "./entities/session";
 import { FACTORY_EVENT_PAYLOADS } from "./factory-api";
 import { GITHUB_EVENT_PAYLOADS } from "./github";
-import { ConflictRecord, Notice } from "./orchestration";
+import { ConflictRecord, Notice, SendOnceRecord } from "./orchestration";
 import { PtyId } from "./runner/commands";
 import { RunnerDeletedPayload, RunnerRecordRef, RunnerRegisteredPayload } from "./runners";
 import { Settings } from "./settings";
@@ -163,6 +163,8 @@ export const EventEnvelope = z.discriminatedUnion("type", [
   globalEvent("notice.returned", z.object({ noticeIds: z.array(Id), at: Timestamp })),
   /** A start request matched running work; persisted with its `conflict` inbox item (§8.4). */
   globalEvent("conflict.created", z.object({ conflict: ConflictRecord })),
+  /** A send-once instruction was sent; its parts are tracked until done (§8.1, #24). */
+  globalEvent("send_once.created", z.object({ record: SendOnceRecord })),
   /** A runner terminal exited. */
   globalEvent("pty.exited", z.object({ ptyId: PtyId, exitCode: z.int().nullable() })),
   // GitHub sync (§9); `sessionId` is the PR's linked session when there is one.

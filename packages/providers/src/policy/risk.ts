@@ -11,7 +11,7 @@ import { downloadWrites } from "./downloads";
 import { dumpsEnvironment } from "./env-dumps";
 import { type ListOutput, namesOnly } from "./env-names";
 import { feedOf, firstInList, TOO_MANY_LOCATIONS, withKept } from "./first-in-list";
-import { classifyGit } from "./git";
+import { classifyGit, retargetsUpstream } from "./git";
 import { inlineCodePaths, inlineCodeWrites } from "./inline-code";
 import { inlineScripts } from "./inline-scripts";
 import { classifyInstall } from "./installs";
@@ -158,6 +158,18 @@ function classifyList(
       for (const one of withKept(cmd)) found.push(classifySimple(one, here, depth, placed));
     }
     heres = locationsThrough(cmd, heres);
+    // A retarget earlier in the line changes what a later bare push follows (#131): the push is
+    // classified before it runs, so its upstream can no longer be trusted.
+    const { tokens } = unwrap(cmd.words);
+    if (binName(tokens[0]) === "git") {
+      const args = tokens.slice(1);
+      heres = heres.map((here) => {
+        const current = here.currentBranch?.() ?? currentGitBranch(here.cwd);
+        return retargetsUpstream(args, current, here.ownBranch)
+          ? { ...here, upstreamBranch: () => undefined }
+          : here;
+      });
+    }
     if (heres.length > MAX_LOCATIONS) return mostSevere([...found, TOO_MANY_LOCATIONS]);
   }
   return mostSevere(found);

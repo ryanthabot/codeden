@@ -355,6 +355,7 @@ export class FactoryStore {
       mergedAt: null,
       finishedAt: null,
       ...draft,
+      dueAt: draft.dueAt ?? null,
       id: randomUUID(),
       stepSince: now,
       createdAt: now,
@@ -475,7 +476,9 @@ const ITEM_DEFAULTS = {
 
 /** An item as read from the projection, with the fields newer versions added. */
 export function withItemDefaults(item: FactoryItem): FactoryItem {
-  return { ...ITEM_DEFAULTS, ...item };
+  const normalized = { ...ITEM_DEFAULTS, ...item } as FactoryItem;
+  if (normalized.dueAt === undefined) normalized.dueAt = null;
+  return normalized;
 }
 
 /**

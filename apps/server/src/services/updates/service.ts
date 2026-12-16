@@ -25,6 +25,26 @@ import { type InstallAppOptions, installAppVersion } from "./installer";
 import { takeUpdateResult } from "./last-result";
 import { fetchLatestVersion, fetchReleaseNotes, type NotesSources } from "./registry";
 
+/**
+ * FORK-ONLY (#45): npm-backed updates are disabled in this fork.
+ *
+ * Upstream publishes `codeden` to npm; this fork never does, so the registry's `latest`
+ * can only be the official upstream build. Checking or installing it (including in
+ * `auto` mode) would replace this build and drop every fork-only change, so the npm
+ * check and install below must never run here. The desktop updater
+ * (`DesktopUpdateService`, this fork's GitHub Releases) is the only update path left.
+ * Rollback and restart of a version already installed under `<home>/app` are unaffected:
+ * they use the `current.json` pointer, never the registry.
+ *
+ * Upstream sync: to restore the npm behaviour, set this to `false` (or delete it and
+ * the guards marked `FORK-ONLY (#45)` in this file and `apps/cli/src/update-command.ts`).
+ * The upstream machinery (`registry.ts`, `installer.ts`) is kept intact on purpose.
+ */
+export const NPM_UPDATES_DISABLED_IN_FORK: boolean = true;
+export const FORK_UPDATE_MESSAGE =
+  "npm updates are disabled in this fork: updates come from this fork's GitHub Releases " +
+  "(the desktop app updates itself from there).";
+
 /** How the process hosting the server was started, and whether it can hand over (§16). */
 export interface SelfUpdateHost {
   source: InstallSource;
@@ -91,6 +111,10 @@ const DEV_HOST: SelfUpdateHost = {
  * side by side into `<home>/app/<version>`, points `current.json` at it and hands over to it
  * through the host's `restart`. In `auto` mode a new version is installed in the background
  * and starts on the next launch. Every change is pushed to `onChange` listeners (the UI).
+ *
+ * FORK-ONLY (#45): in this fork `NPM_UPDATES_DISABLED_IN_FORK` keeps the registry check
+ * and the npm install from ever running; only the pointer-based restart/rollback paths
+ * of already-installed versions remain live here.
  */
 export class UpdateService {
   private latest: string | null = null;
@@ -121,7 +145,8 @@ export class UpdateService {
   }
 
   private get enabled(): boolean {
-    return this.deps.mode() !== "off" && !this.deps.checksDisabled;
+    // FORK-ONLY (#45): never ask the npm registry for `codeden` in this fork.
+    return !NPM_UPDATES_DISABLED_IN_FORK && this.deps.mode() !== "off" && !this.deps.checksDisabled;
   }
 
   /** Check now, then every 6 hours; `auto` mode installs what it finds for the next launch. */
@@ -177,7 +202,8 @@ export class UpdateService {
       mode: this.deps.mode(),
       checkedAt: this.checkedAt === null ? null : new Date(this.checkedAt).toISOString(),
       error: enabled ? this.error : null,
-      command: "npm i -g codeden@latest",
+      // FORK-ONLY (#45): the manual npm command would install the official package.
+      command: NPM_UPDATES_DISABLED_IN_FORK ? FORK_UPDATE_MESSAGE : "npm i -g codeden@latest",
       source: this.host.source,
       state,
       target,
@@ -197,6 +223,10 @@ export class UpdateService {
    * Returns at once with the `installing` status; progress follows through `onChange`.
    */
   install(opts: { version?: string; restart?: boolean } = {}): UpdateStatus {
+    // FORK-ONLY (#45): an npm install here could only fetch the official upstream build.
+    if (NPM_UPDATES_DISABLED_IN_FORK) {
+      throw conflict(FORK_UPDATE_MESSAGE, "npm_updates_disabled_in_fork");
+    }
     if (this.host.source !== "packaged") {
       throw conflict(
         "You're running CodeDen from source: pull and rebuild to update.",

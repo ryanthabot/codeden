@@ -269,6 +269,19 @@ export function FactoryItemPage({ projectId, itemId }: { projectId: string; item
               <span className="text-muted-foreground"> · {item.trust}</span>
             </Fact>
             {item.score !== null && <Fact label="Priority">{item.score.toFixed(2)}</Fact>}
+            <Fact label="Due">
+              {item.dueAt ? (
+                <span
+                  className={
+                    new Date(item.dueAt).getTime() < Date.now() ? "text-status-failed" : undefined
+                  }
+                >
+                  {new Date(item.dueAt).toLocaleString()}
+                </span>
+              ) : (
+                "Not set"
+              )}
+            </Fact>
             <Fact label="Work key">
               <code className="font-mono text-2xs">{item.workKey}</code>
             </Fact>
