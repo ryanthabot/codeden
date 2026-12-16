@@ -13,6 +13,7 @@ import {
 } from "@codeden/contracts";
 import { conflict, errorMessage, notFound } from "../errors";
 import type { FactoryContext } from "./context";
+import { recoverable } from "./infra-failures";
 import { ACTIVE_STAGES, WAITING_STAGES } from "./store";
 
 /**
@@ -50,7 +51,8 @@ export function settleHolds(
 
 /**
  * The issues the loop skips for their hold, oldest first, for the factory view: an issue whose
- * item waits in the queue (parked), and every other labelled issue that has no item — including
+ * item waits in the queue (parked) or is failed for a reason outside its code (the loop would put
+ * it back but for the hold), and every other labelled issue that has no item — including
  * one intake would never take in on its own (opened before the factory was switched on), since
  * `intake.ts` refuses every labelled issue and hiding it would hide work the loop is refusing.
  * `items` are the project's items, newest first; an issue whose work is under way or done isn't
@@ -77,8 +79,9 @@ export function heldIssues(
     .flatMap((issue) => {
       const item = byIssue.get(issue.number);
       const hold = records.get(issue.number);
-      // Held work under way or done is listed with the rest of it, not here.
-      if (item && !WAITING_STAGES.includes(item.stage)) return [];
+      // Held work under way or done is listed with the rest of it, not here. A failed item the
+      // loop would put back (`recoverable`) is parked by the hold, so it is.
+      if (item && !WAITING_STAGES.includes(item.stage) && !recoverable(item)) return [];
       return [
         {
           issue: { number: issue.number, url: issue.url, title: issue.title },
@@ -216,6 +219,9 @@ function heldMessage(number: number, item: FactoryItem | undefined): string {
   }
   if (ACTIVE_STAGES.includes(item.stage)) {
     return `Held, but #${number} is already in progress (${item.stage}), so it carries on. To stop it, call stop_session on its session with a reason: that is recorded as your stop, not a failure.`;
+  }
+  if (recoverable(item)) {
+    return `Held: #${number} is failed, and the factory won't run it again until it is released.`;
   }
   return `Held: #${number} is ${item.stage}; if it runs again, it waits in the queue until it is released.`;
 }
