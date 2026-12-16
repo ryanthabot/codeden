@@ -1,11 +1,17 @@
+import { FactoryLimits } from "@codeden/contracts";
 import { afterEach, describe, expect, it } from "vitest";
+import { buildDigest } from "../src/services/factory/digest";
+import { localDay } from "../src/services/factory/policy";
+import { sampleSession } from "./helpers";
 import { createFactoryEnv, type FactoryEnv } from "./support/factory-env";
 import { factorySteps } from "./support/factory-steps";
 
 /**
  * A dismiss or allow-large-change reason is agent text: it reaches the item view, the inbox and
  * the digest, so a secret in it never reaches them (#243). Hold and release reasons already
- * redact where they are recorded (`factory-hold.test.ts`, #219).
+ * redact where they are recorded (`factory-hold.test.ts`, #219). A recorded factory decision's
+ * question, decision and reasoning are agent text too, and reach the inbox and the digest
+ * (#255).
  */
 
 /** A GitHub token, one of the formats the redactor knows. */
@@ -79,5 +85,52 @@ describe("a dismiss or allow-large-change reason (#243)", () => {
       reason: "the scaffold can't be split",
     });
     expect(item(id).largeChange).toBe("the scaffold can't be split");
+  });
+});
+
+describe("a recorded factory decision (#255)", () => {
+  it("redacts a secret in its question, decision and reasoning", () => {
+    env = createFactoryEnv();
+    env.repo.create(
+      { ...sampleSession, id: "s-decision", projectId: env.project.id },
+      { workspaceMode: "worktree", workspaceFallback: null, forced: null, queuedBehind: [] },
+    );
+
+    const { inboxItemId } = env.factory.recordDecision(env.repo.get("s-decision"), {
+      question: `Rotate the leaked key? The log showed GITHUB_TOKEN=${SECRET}`,
+      decision: `Rotated it and updated the config: ${SECRET}`,
+      reasoning: `The failing run printed Authorization: Bearer ${SECRET}`,
+      needsHuman: true,
+    });
+
+    const decision = env.inbox.find(inboxItemId);
+    expect(decision?.title).toContain("[redacted]");
+    expect(decision?.title).not.toContain(SECRET);
+    expect(decision?.body).toContain("[redacted]");
+    expect(decision?.body).not.toContain(SECRET);
+
+    // The digest reports decisions from the inbox items, so it is redacted too.
+    const digest = buildDigest({
+      projectId: env.project.id,
+      projectName: env.project.name,
+      day: localDay(env.now()),
+      items: [],
+      needsYou: [],
+      inbox: env.inbox.list(),
+      spend: { usd: 0, tokens: 0 },
+      limits: FactoryLimits.parse({}),
+      pausedReason: null,
+    });
+    expect(digest.decisions.map((d) => d.title)).toContain(decision?.title);
+    expect(JSON.stringify(digest)).not.toContain(SECRET);
+
+    // An ordinary decision is kept as it is.
+    const plain = env.factory.recordDecision(env.repo.get("s-decision"), {
+      question: "Migrate or polish?",
+      decision: "Migrate first",
+      reasoning: "The vision names the new stack",
+      needsHuman: false,
+    });
+    expect(env.inbox.find(plain.inboxItemId)?.body).toContain("Migrate first");
   });
 });
