@@ -220,6 +220,26 @@ describe("redactAndCount: no false positives", () => {
     }
   });
 
+  it("keeps a stack frame's line number when the file has a long extension", () => {
+    // A file name can carry a secret word and an extension over five letters.
+    for (const frame of [
+      "    at auth.svelte:1234",
+      "    at token.service:1234",
+      "    at /app/src/auth.svelte:1234",
+      "    at Object.<anonymous> (/app/src/token.service:1234)",
+    ]) {
+      expect(redactAndCount(frame), frame).toEqual({ text: frame, count: 0 });
+    }
+    // A dotted key whose last word names a secret is still a config entry, not a file.
+    for (const [input, output] of [
+      ["db.password: 123456", `db.password: ${REDACTED}`],
+      ["api.token: 123456", `api.token: ${REDACTED}`],
+      ["token: 123456", `token: ${REDACTED}`],
+    ]) {
+      expect(hide(input as string), input).toBe(output);
+    }
+  });
+
   it("masks long opaque strings only when asked (the pixel scene)", () => {
     const sha = "3f786850e387550fdab836ed7e6dc881de23001b";
     expect(redactAndCount(`sha ${sha}`).text).toBe(`sha ${sha}`);

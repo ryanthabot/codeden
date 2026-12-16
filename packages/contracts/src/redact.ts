@@ -237,12 +237,15 @@ const keyValues: Rule = (text, mask) => {
   return { text: out + text.slice(last), count };
 };
 
-/** An extension that reads as a file's: short, starting with a letter (`ts`, `js`, `json5`). */
-const FILE_EXTENSION = /^[a-z][a-z0-9]{0,4}$/i;
+/**
+ * An extension that reads as a file's: a word starting with a letter (`ts`, `js`, `json5`,
+ * `svelte`, `service`). Any length counts; the secret check below keeps config keys hidden.
+ */
+const FILE_EXTENSION = /^[a-z][a-z0-9]*$/i;
 
 /**
- * Whether a dotted key names a file (`token.ts`, `/app/src/token.ts`) rather than a config
- * entry (`db.password`): its last dot is followed by a short extension, and its last word
+ * Whether a dotted key names a file (`token.ts`, `auth.svelte`) rather than a config entry
+ * (`db.password`): its last dot is followed by an extension-like word, and its last word
  * doesn't name a secret (`api.token`, `secret.key`).
  */
 function fileKey(key: string): boolean {
