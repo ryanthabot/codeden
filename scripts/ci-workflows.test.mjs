@@ -155,9 +155,22 @@ describe("CI workflows", () => {
     }
     expect(job.steps.some((step) => runs(step, "git push"))).toBe(true);
 
-    // The merge still compares the pull request head to the commit the checks ran on.
+    // The merge still compares the pull request head to the commit the checks ran on, and
+    // holds the run when our main moved since the checks: BASE is the main commit they ran
+    // against, so merging after it changed would merge a result nobody checked. Read the
+    // commands, not the comments that explain them.
     const merge = job.steps.find((step) => runs(step, "gh pr merge"));
     expect(merge.run).toContain("headRefOid");
+    expect(merge.env?.BASE, "the merge does not read the BASE the check job recorded").toContain(
+      "needs.check.outputs.base",
+    );
+    const baseGuard = workflowCommands(merge.run).filter(
+      (line) => line.includes("git rev-parse origin/main") && line.includes("$BASE"),
+    );
+    expect(
+      baseGuard,
+      "the merge does not hold the run when our main moved since the checks",
+    ).not.toHaveLength(0);
   });
 });
 
