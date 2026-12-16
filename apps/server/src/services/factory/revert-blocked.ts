@@ -2,6 +2,7 @@ import type { FactoryItem, FactoryLoop, Project } from "@codeden/contracts";
 import { errorMessage } from "../errors";
 import { baseBranchOf, type FactoryContext, pauseLoop, raiseInbox } from "./context";
 import { failItem } from "./outcomes";
+import { redactDetail } from "./redact";
 
 /**
  * A revert that can't merge (§10.1, Merge): the default branch stays red, so the user hears it
@@ -41,7 +42,10 @@ export async function revertBlocked(
   text?: { title: string; body: string },
 ): Promise<FactoryLoop> {
   const branch = baseBranchOf(project);
-  const title = text?.title ?? `${branch} is red and the revert can't merge: ${reason}`;
+  // The reason quotes an agent's error output, a check detail or the start failure: the item's
+  // reason, the inbox item, the PR comment and the loop's pause reason all get the redacted form.
+  const why = redactDetail(reason);
+  const title = redactDetail(text?.title ?? `${branch} is red and the revert can't merge: ${why}`);
   const next = failItem(ctx, loop, item, title, { kind: "stuck", countsAsFailure: false });
   const merged = revertedName(ctx, item);
   const revert = item.pr ? ` #${item.pr.number}` : "";
@@ -54,16 +58,17 @@ export async function revertBlocked(
     issue: item.issue,
     pr: item.pr,
     title,
-    body:
+    body: redactDetail(
       text?.body ??
-      `CI on ${branch} failed after ${merged} merged, and the automatic revert${revert} can't merge: ${reason}. The factory loop stays paused: get ${branch} green (fix or merge the revert yourself, or revert ${merged} by hand), then resume the loop.`,
+        `CI on ${branch} failed after ${merged} merged, and the automatic revert${revert} can't merge: ${why}. The factory loop stays paused: get ${branch} green (fix or merge the revert yourself, or revert ${merged} by hand), then resume the loop.`,
+    ),
   });
   if (item.pr) {
     await ctx.github
       .comment(
         project.id,
         item.pr.number,
-        `\`${branch}\` is red and the CodeDen factory can't merge this revert: ${reason}. Its loop stays paused until a person gets \`${branch}\` green and resumes it.`,
+        `\`${branch}\` is red and the CodeDen factory can't merge this revert: ${why}. Its loop stays paused until a person gets \`${branch}\` green and resumes it.`,
       )
       .catch((error: unknown) => ctx.log?.(`factory: comment: ${errorMessage(error)}`));
   }
