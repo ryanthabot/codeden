@@ -218,7 +218,7 @@ describe("one shared turn limit across projects (issue #4)", () => {
     expect(sessions.hasOutbox(other.id)).toBe(false);
   });
 
-  it("drops a refused turn from the line once its project is archived", async () => {
+  it("drops a waiting start from the line once its project is archived", async () => {
     turnLimit = 2;
     // Two turns of project-1 take the whole limit of 2.
     const first = env.addSession({ status: "starting", projectId: env.githubProject.id });
@@ -227,24 +227,20 @@ describe("one shared turn limit across projects (issue #4)", () => {
     await launcher.launch(second.id, { input: input("two"), workspace: { mode: "worktree" } });
     expect(starts).toBe(2);
 
-    // A message of project-2 is refused for a turn and not queued (its caller asked to reject).
-    const other = env.addSession({
-      status: "idle",
-      projectId: env.localProject.id,
-      cwd: join(env.dir, "other"),
-      worktreePath: null,
-    });
-    await expect(
-      sessions.send(other.id, { input: input("three"), whenBusy: "reject" }),
-    ).rejects.toThrow(/turn/i);
-    expect(sessions.hasOutbox(other.id)).toBe(false);
+    // A start of project-2 waits for a turn: queued, so it stays in the waiting line.
+    const other = env.addSession({ status: "starting", projectId: env.localProject.id });
+    await launcher.launch(other.id, { input: input("three"), workspace: { mode: "worktree" } });
+    expect(env.repo.get(other.id).status).toBe("queued");
+    expect(env.repo.get(other.id).workspace?.waiting?.code).toBe("turn");
+    expect(slots.waitingIds()).toContain(other.id);
 
-    // Its project is archived: nothing will ever run that refused turn.
+    // Its project is archived: nothing will ever run that waiting turn.
     archivedProjects.add(env.localProject.id);
 
     // A slot frees: the dead waiter must leave the waiting line.
     env.repo.update(first.id, (s) => ({ ...s, status: "idle" }));
     await new Promise((resolve) => setImmediate(resolve));
+    expect(slots.waitingIds()).not.toContain(other.id);
 
     // project-1 is the only live project now: it may use the whole limit, not half.
     const third = env.addSession({ status: "starting", projectId: env.githubProject.id });
