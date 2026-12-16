@@ -17,7 +17,7 @@ import type { FactoryPr, PrEvidence } from "./github-port";
 import { inheritedCi } from "./inherited-ci";
 import { stopBeforeAgentTurn } from "./item-budget";
 import { prDecidedOutside, readyForYou } from "./merge";
-import { escalate, failItem, markStuck, runAudit } from "./outcomes";
+import { type AuditResult, escalate, failItem, markStuck, runAudit } from "./outcomes";
 import { changedPaths, clearFailures, isUiFile, withVisionFile } from "./policy";
 import { decidedPr } from "./pr-gone";
 import { joinQueue, leaveQueue } from "./queue";
@@ -26,6 +26,7 @@ import {
   baseBranchOf,
   restoreForAudit,
   settleConflict,
+  settleForAudit,
   trackedHead,
   trackHead,
   UPDATE,
@@ -144,7 +145,7 @@ export async function advanceVerifying(
   if (!remote)
     carryAuditOver(item, pr, auditKey, builder?.id, builder?.runnerId, loop.tuning.auditCommand);
   /** This tick's audit when it couldn't certify the head: shown, never cached. */
-  let notCertified: { ok: boolean; detail: string; pending?: boolean } | null = null;
+  let notCertified: AuditResult | null = null;
   // The audit runs in the builder's settled worktree: not once cleanup removed it, not while
   // the builder is mid-turn, and not on a head a rebase is about to replace. Until then it is
   // pending (still required before a merge), never skipped. A local audit that can't certify
@@ -243,6 +244,14 @@ export async function advanceVerifying(
       return (
         (await beforeAgentTurn(current)) ??
         restoreForAudit(ctx, project, loop, current, builder, pr.headSha)
+      );
+    }
+    // The audit can't certify the head because the builder's worktree is dirty or elsewhere:
+    // ask the builder to commit and push (once per head; it fails if the worktree stays that way).
+    if (auditConfigured && notCertified?.worktree && builder && !auditCache.has(auditKey)) {
+      return (
+        (await beforeAgentTurn(current)) ??
+        settleForAudit(ctx, project, loop, current, builder, pr.headSha, notCertified.detail)
       );
     }
     const review = checks.find((c) => c.name === "review")?.state;
