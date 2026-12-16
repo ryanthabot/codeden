@@ -111,6 +111,28 @@ describe("git push --exec and --receive-pack", () => {
   });
 });
 
+describe("git settings that name a command", () => {
+  it("judges the command of an ext:: URL", () => {
+    expect(action("git -c protocol.ext.allow=always ls-remote 'ext::rm -rf /other'")).toBe(
+      "outside_worktree",
+    );
+    expect(action("git -c protocol.ext.allow=always fetch 'ext::rm -rf /other'")).toBe(
+      "outside_worktree",
+    );
+    // A command that only reads inside the worktree stays safe.
+    expect(action("git -c protocol.ext.allow=always ls-remote 'ext::cat README.md'")).toBeNull();
+    // An ordinary remote, and a plain ls-remote, are unchanged.
+    expect(action("git -c protocol.ext.allow=never ls-remote origin")).toBeNull();
+    expect(action("git ls-remote origin")).toBeNull();
+  });
+
+  it("judges GIT_SSH like GIT_SSH_COMMAND", () => {
+    expect(action("GIT_SSH='rm -rf /other' git ls-remote ssh://h/r")).toBe("outside_worktree");
+    expect(action("GIT_SSH_COMMAND='rm -rf /other' git fetch")).toBe("outside_worktree");
+    expect(action("GIT_SSH=./x git ls-remote ssh://h/r")).toBeNull();
+  });
+});
+
 describe("git long-option prefixes", () => {
   it("reads the unambiguous prefixes git accepts", () => {
     expect(action("git branch --del --forc b")).toBe("git_destructive");

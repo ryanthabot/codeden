@@ -9,9 +9,9 @@ import type { Feed } from "./stdin-scripts";
 
 /**
  * Commands that a tool runs for the command line (§11.2), beside the shells' own inline scripts
- * (`./inline-scripts`): git (`rebase --exec`, `bisect run`, `submodule foreach`, an alias or
- * another setting given with `-c` that names a command), `awk`'s `system()` and pipes, sed's
- * `e` command and `e` substitution flag, `trap`,
+ * (`./inline-scripts`): git (`rebase --exec`, `bisect run`, `submodule foreach`, an alias, an
+ * `ext::` URL or another setting given with `-c` that names a command), `awk`'s `system()` and
+ * pipes, sed's `e` command and `e` substitution flag, `trap`,
  * `alias`, what `find -exec`, `fd -x`, `xargs` and GNU `parallel` run on what they are given, the
  * tool a package runner starts (`npx rimraf x`, `pnpm exec`, `uv run`, and a file tool a package
  * manager runs by name: `pnpm rimraf x`, `yarn run cpy a b`), what `dotenv` runs, and a PowerShell
@@ -45,9 +45,14 @@ const GIT_VALUED = new Set(GIT_GLOBAL_VALUED);
  */
 const GIT_RUNS =
   /^(?:[\w.-]+=!|(?:core\.(?:pager|editor|sshcommand|fsmonitor|gitproxy|askpass)|sequence\.editor|diff\.external|pager\.[\w-]+|filter\.[\w.-]+\.(?:clean|smudge|process)|(?:merge|diff)tool\.[\w.-]+\.cmd|diff\.[\w.-]+\.(?:command|textconv)|merge\.[\w.-]+\.driver|credential\.(?:[^=]*\.)?helper|gpg\.(?:\w+\.)?program|uploadpack\.packobjectshook)=)(.+)$/is;
-/** A variable set for one git command whose value git runs. */
+/**
+ * A variable set for one git command whose value git runs. `GIT_SSH` is read when
+ * `GIT_SSH_COMMAND` is not set.
+ */
 const GIT_ENV =
-  /^GIT_(?:EDITOR|SEQUENCE_EDITOR|PAGER|SSH_COMMAND|EXTERNAL_DIFF|ASKPASS|PROXY_COMMAND)=(.+)$/s;
+  /^GIT_(?:EDITOR|SEQUENCE_EDITOR|PAGER|SSH_COMMAND|SSH|EXTERNAL_DIFF|ASKPASS|PROXY_COMMAND)=(.+)$/s;
+/** A URL whose command git's ext transport runs: `ext::<command>`. */
+const EXT_URL = /^ext::(.+)$/s;
 /** Options whose value git runs as a command line, by subcommand. */
 const GIT_EXEC: Record<string, RegExp> = {
   rebase: /^(?:-x|--exec)$/,
@@ -116,6 +121,12 @@ function gitScripts(cmd: SimpleCommand, args: string[]): InlineScript[] {
   }
   const sub = args[i]?.toLowerCase() ?? "";
   const rest = args.slice(i + 1);
+  // git's ext transport runs what follows `ext::` as a command of its own. A setting can turn the
+  // protocol off, but the environment can turn it back on, so the command is judged either way.
+  for (const arg of rest) {
+    const command = EXT_URL.exec(arg)?.[1];
+    if (command) out.push(line(command, expands(cmd, arg)));
+  }
   // git splits an alias value into words itself and runs them as a git command, with the
   // alias's own arguments after them: judge them as words, not as a shell line, where a `#`
   // would hide the rest and a quoted argument would be split. It expands the result again while
