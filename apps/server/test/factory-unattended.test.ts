@@ -6,7 +6,7 @@ import type {
   Session,
 } from "@codeden/contracts";
 import { FactoryLimits } from "@codeden/contracts";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildDigest } from "../src/services/factory/digest";
 import { builderPrompt, reviewerPrompt } from "../src/services/factory/prompts";
 import {
@@ -24,6 +24,7 @@ import {
   isUnattended,
   UNATTENDED_ANSWER,
 } from "../src/services/factory/unattended";
+import { createFactoryEnv, type FactoryEnv } from "./support/factory-env";
 
 const project = (autonomyMode: Project["autonomyMode"]) => ({ autonomyMode }) as Project;
 const session = (over: Partial<Session>): Session =>
@@ -337,5 +338,71 @@ describe("digest decisions", () => {
     expect(digest.decisions[1]?.needsHuman).toBe(true);
     expect(digest.waiting.map((w) => w.inboxItemId)).toEqual([`${DECISION_INBOX_PREFIX}b`]);
     expect(digest.text).toMatch(/Decided on its own \(2\)/);
+  });
+});
+
+describe("decision inbox items", () => {
+  let env: FactoryEnv | undefined;
+  afterEach(async () => {
+    await env?.close();
+    env = undefined;
+  });
+
+  it("settles a decision once the digest has folded it in", async () => {
+    env = createFactoryEnv();
+    const { inboxItemId } = env.factory.recordDecision(
+      { id: "s1", projectId: env.project.id } as Session,
+      {
+        question: "Migrate the stack first?",
+        decision: "Migrate first",
+        reasoning: "The vision asks for the new stack",
+        needsHuman: false,
+      },
+    );
+    expect(env.inbox.get(inboxItemId).status).toBe("open");
+    const digest = await env.factory.digestNow(env.project.id);
+    expect(digest.decisions.map((d) => d.inboxItemId)).toContain(inboxItemId);
+    const settled = env.inbox.get(inboxItemId);
+    expect(settled.status).toBe("resolved");
+    expect(settled.resolution).toEqual({
+      by: "codeden",
+      note: `Folded into the digest for ${digest.day}`,
+    });
+    // The day's record keeps it after it left the inbox.
+    const again = await env.factory.digestNow(env.project.id);
+    expect(again.decisions.map((d) => d.inboxItemId)).toContain(inboxItemId);
+  });
+
+  it("settles an earlier day's decision that is still open", async () => {
+    env = createFactoryEnv();
+    env.clock.offsetMs -= 24 * 60 * 60_000;
+    const { inboxItemId } = env.factory.recordDecision(
+      { id: "s1", projectId: env.project.id } as Session,
+      {
+        question: "Which stack?",
+        decision: "The old one",
+        reasoning: "Smaller change",
+        needsHuman: false,
+      },
+    );
+    env.clock.offsetMs += 24 * 60 * 60_000;
+    await env.factory.digestNow(env.project.id);
+    expect(env.inbox.get(inboxItemId).status).toBe("resolved");
+  });
+
+  it("keeps a flagged decision open until a person handles it", async () => {
+    env = createFactoryEnv();
+    const { inboxItemId } = env.factory.recordDecision(
+      { id: "s1", projectId: env.project.id } as Session,
+      {
+        question: "Deploy the new stack?",
+        decision: "Skipped the deploy",
+        reasoning: "It is irreversible outside the code",
+        needsHuman: true,
+      },
+    );
+    const digest = await env.factory.digestNow(env.project.id);
+    expect(digest.decisions.map((d) => d.inboxItemId)).toContain(inboxItemId);
+    expect(env.inbox.get(inboxItemId).status).toBe("open");
   });
 });

@@ -80,6 +80,18 @@ export async function writeDigest(
     text: digest.text,
     wake: false,
   });
+  // Reported decisions leave the inbox: the digest is where they are reviewed, and a flagged
+  // one stays open until a person settles it. Earlier days' leftovers go too, so none stays.
+  let settled = 0;
+  for (const item of inbox.list({ projectId: project.id })) {
+    if (!item.id.startsWith(DECISION_INBOX_PREFIX) || item.priority === "high") continue;
+    if (localDay(new Date(item.createdAt)) > day) continue;
+    inbox.settle(item, { by: "codeden", note: `Folded into the digest for ${day}` });
+    settled++;
+  }
+  if (settled > 0) {
+    ctx.log?.(`factory: settled ${settled} decision(s) folded into the digest for ${day}`);
+  }
   return digest;
 }
 
@@ -187,7 +199,7 @@ export function buildDigest(opts: {
     .filter((x) => isFactoryFailure(x) && dayOf(x.resolvedAt ?? x.createdAt) === opts.day)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     .map((x) => ({ title: x.title, detail: x.body ?? "", inboxItemId: x.id }));
-  const decisions = opts.inbox
+  const decisions = [...opts.inbox, ...(opts.settled ?? [])]
     .filter((x) => x.id.startsWith(DECISION_INBOX_PREFIX) && dayOf(x.createdAt) === opts.day)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     .map((x) => ({
