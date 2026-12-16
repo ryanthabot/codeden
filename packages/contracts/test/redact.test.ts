@@ -91,6 +91,32 @@ describe("redactAndCount: token shapes", () => {
     expect(hide(`Key:\n${full}\nDone`)).toBe(`Key:\n${REDACTED}\nDone`);
   });
 
+  it("hides a legacy armored PGP secret key block", () => {
+    const body = rep("lQOYBG", 12);
+    const pgp = [
+      "-----BEGIN PGP SECRET KEY BLOCK-----",
+      "",
+      body,
+      "=AbCd",
+      "-----END PGP SECRET KEY BLOCK-----",
+    ].join("\n");
+    expect(hide(`Key:\n${pgp}\nDone`)).toBe(`Key:\n${REDACTED}\nDone`);
+    // Truncated, with armor header lines: the headers, blank line and base64 body are hidden.
+    const cut = [
+      "-----BEGIN PGP SECRET KEY BLOCK-----",
+      "Version: GnuPG v2",
+      "Comment: exported",
+      "",
+      body,
+    ].join("\n");
+    const r = redactAndCount(`Key:\n${cut}`);
+    expect(r.text).toBe(`Key:\n${REDACTED}`);
+    expect(r.count).toBe(1);
+    // A complete block with the same headers is hidden whole, through its END line.
+    const full = `${cut}\n=AbCd\n-----END PGP SECRET KEY BLOCK-----`;
+    expect(hide(`Key:\n${full}\nDone`)).toBe(`Key:\n${REDACTED}\nDone`);
+  });
+
   it("hides exact known values, such as the install token", () => {
     const install = rep("f00d", 16);
     const r = redactAndCount(`curl -H "x-token: ${install}" && echo ${install}`, {
