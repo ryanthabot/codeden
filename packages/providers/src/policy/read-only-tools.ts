@@ -37,18 +37,19 @@ const GH_GROUP_READS = new Map<string, ReadonlySet<string>>([
   ["run", new Set(["download", "watch"])],
 ]);
 /**
- * True when a `gh auth status` flag prints the login's token: `--show-token`, or a short cluster
- * holding `t` (`-t`, `-at`), with pflag's bool value when given (`-t=true`; only an explicit
- * false value turns it off). Anything else is read as on, so an odd value refuses rather than
- * lets a token through.
+ * True when a `gh auth status` flag prints the login's token: `--show-token`, or a short word
+ * holding `t` (`-t`, and in a cluster: pflag reads `-th host` as `-t -h host`). Only an explicit
+ * false value on that `t` (`-t=false`, `-at=false`) turns it off; anything else reads as on, so
+ * an odd form refuses rather than lets a token through (`-ta=false` leaves `t` on).
  */
 function printsToken(words: string[]): boolean {
-  const on = (value: string | undefined) => value === undefined || !/^(?:0|f|false)$/i.test(value);
+  const off = /^-[a-z]*t=(?:0|f|false)$/i;
   return words.some((a) => {
     if (a === "--show-token") return true;
-    if (a.startsWith("--show-token=")) return on(a.slice("--show-token=".length));
-    const short = /^-[a-z]*t(?:=(.*))?$/.exec(a);
-    return short !== null && on(short[1]);
+    if (a.startsWith("--show-token=")) {
+      return !/^(?:0|f|false)$/i.test(a.slice("--show-token=".length));
+    }
+    return /^-[a-z]*t/.test(a) && !off.test(a);
   });
 }
 /** Global `gh` flags that take the next word as their value (`gh -R o/r pr list`). */

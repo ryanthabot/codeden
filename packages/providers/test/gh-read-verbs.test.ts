@@ -51,6 +51,12 @@ describe("gh verbs that only read (#148)", () => {
       "gh auth status -t=1",
       "gh auth status -t=TRUE",
       "gh auth status --show-token=true",
+      // pflag reads a cluster left to right: `-th host` is `-t -h host`, and `-ta=false`
+      // gives the value to `a`, not to `t`.
+      "gh auth status -th github.com",
+      "gh auth status -ta",
+      "gh auth status -tah github.com",
+      "gh auth status -ta=false",
       "gh run cancel 12",
       "gh run rerun 12",
       "gh release create v1",
