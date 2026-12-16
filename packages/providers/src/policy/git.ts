@@ -68,8 +68,66 @@ function deletesUnmerged(args: string[]): boolean {
   return deletes && force;
 }
 
-/** `git push` options that take the next word as their value. */
-const PUSH_VALUED = new Set(["-o", "--push-option", "--repo", "--receive-pack", "--exec"]);
+/** `git push` long options that take the next word as their value. */
+const PUSH_VALUED_LONG = ["push-option", "repo", "receive-pack", "exec"];
+/** `git push` short options that take a value (`-o x`, `-ox`, at the end of a cluster). */
+const PUSH_VALUED_SHORT = "o";
+/** `git push` long options that push (or prune) refs beyond the session's own branch. */
+const PUSH_ALL_LONG = ["all", "branches", "tags", "mirror", "prune"];
+
+/**
+ * True when `flag` (a long option name, without `--`) names one of `options`, exactly or by the
+ * unambiguous prefix git accepts. The option must start with the flag, so `--force-with-lease`
+ * does not read as `--force` (git's exact match wins, and a lease only rewrites the leased ref).
+ */
+function namesLong(flag: string, options: string[]): boolean {
+  return options.some((option) => option.startsWith(flag));
+}
+
+interface PushArgs {
+  /** Short option letters, lowercased (`-ud` gives `u` and `d`). */
+  short: Set<string>;
+  /** Long option names without `--`, lowercased and without their `=value`. */
+  long: string[];
+  /** The remote and refspecs: everything that is not an option or an option's value. */
+  operands: string[];
+}
+
+/**
+ * Splits `git push` arguments like git reads them: clustered short options (`-ud` is `-u -d`),
+ * long options by name (an unambiguous prefix names one), and the words their values use up.
+ */
+function parsePushArgs(args: string[]): PushArgs {
+  const short = new Set<string>();
+  const long: string[] = [];
+  const operands: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] as string;
+    if (arg === "--") {
+      operands.push(...args.slice(i + 1));
+      break;
+    }
+    if (arg.startsWith("--")) {
+      const name = (arg.slice(2).split("=")[0] ?? "").toLowerCase();
+      long.push(name);
+      const valued = PUSH_VALUED_LONG.filter((option) => option.startsWith(name));
+      if (!arg.includes("=") && valued.length === 1) i += 1;
+    } else if (arg.startsWith("-") && arg.length > 1) {
+      const letters = arg.slice(1).toLowerCase();
+      for (let j = 0; j < letters.length; j += 1) {
+        const letter = letters[j] as string;
+        short.add(letter);
+        if (PUSH_VALUED_SHORT.includes(letter)) {
+          if (j === letters.length - 1) i += 1; // the value is the next word
+          break;
+        }
+      }
+    } else {
+      operands.push(arg);
+    }
+  }
+  return { short, long, operands };
+}
 
 /**
  * Force pushes, remote deletions and pushes of any branch but the session's own ask: a plain
@@ -79,23 +137,23 @@ const PUSH_VALUED = new Set(["-o", "--push-option", "--repo", "--receive-pack", 
  * else pushed there since.
  */
 function classifyPush(args: string[], ctx: GitContext): RiskAssessment {
-  const flags = args.filter((a) => a.startsWith("-")).map((a) => a.toLowerCase());
-  const operands = args.filter((a, i) => !a.startsWith("-") && !PUSH_VALUED.has(args[i - 1] ?? ""));
-  if (operands.some((a) => a.startsWith("+") && a.length > 1)) {
+  const push = parsePushArgs(args);
+  const names = (options: string[]) => push.long.some((flag) => namesLong(flag, options));
+  if (push.operands.some((a) => a.startsWith("+") && a.length > 1)) {
     return risky("git_destructive", "Force-pushes a refspec");
   }
   if (
-    flags.includes("--delete") ||
-    flags.includes("-d") ||
-    operands.some((a) => a.startsWith(":") && a.length > 1)
+    names(["delete"]) ||
+    push.short.has("d") ||
+    push.operands.some((a) => a.startsWith(":") && a.length > 1)
   ) {
     return risky("git_destructive", "Deletes a remote branch");
   }
   // `--repo` already gives the remote, so every operand is a refspec, not the remote.
-  const repoGiven = flags.some((a) => a === "--repo" || a.startsWith("--repo="));
-  const own = pushesOwnBranch(flags, repoGiven ? operands : operands.slice(1), ctx);
-  const hard = flags.some((a) => a === "--force" || a === "--mirror" || /^-[a-z]*f[a-z]*$/.test(a));
-  const lease = flags.some((a) => a.startsWith("--force-with-lease"));
+  const refspecs = names(["repo"]) ? push.operands : push.operands.slice(1);
+  const own = pushesOwnBranch(push.long, refspecs, ctx);
+  const hard = names(["force", "mirror"]) || push.short.has("f");
+  const lease = names(["force-with-lease"]);
   if (hard || (lease && !own)) {
     return risky("git_destructive", "Force-pushes, which can overwrite remote history");
   }
@@ -107,9 +165,7 @@ function classifyPush(args: string[], ctx: GitContext): RiskAssessment {
 function pushesOwnBranch(flags: string[], refspecs: string[], ctx: GitContext): boolean {
   const own = ctx.ownBranch;
   if (!own || !ctx.inWorktree) return false;
-  if (flags.some((a) => ["--all", "--branches", "--tags", "--mirror", "--prune"].includes(a))) {
-    return false;
-  }
+  if (flags.some((flag) => namesLong(flag, PUSH_ALL_LONG))) return false;
   const current = () => ctx.currentBranch?.();
   if (refspecs.length === 0) {
     // A bare push follows the branch's configured upstream, which `git branch -u origin/main`
