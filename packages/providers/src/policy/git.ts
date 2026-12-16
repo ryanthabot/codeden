@@ -86,7 +86,9 @@ function classifyPush(args: string[], ctx: GitContext): RiskAssessment {
   ) {
     return risky("git_destructive", "Deletes a remote branch");
   }
-  const own = pushesOwnBranch(flags, operands.slice(1), ctx);
+  // `--repo` already gives the remote, so every operand is a refspec, not the remote.
+  const repoGiven = flags.some((a) => a === "--repo" || a.startsWith("--repo="));
+  const own = pushesOwnBranch(flags, repoGiven ? operands : operands.slice(1), ctx);
   const hard = flags.some((a) => a === "--force" || a === "--mirror" || /^-[a-z]*f[a-z]*$/.test(a));
   const lease = flags.some((a) => a.startsWith("--force-with-lease"));
   if (hard || (lease && !own)) {

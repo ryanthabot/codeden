@@ -34,6 +34,10 @@ describe("a push that updates anything but the session's own branch asks (#92)",
       "git push origin HEAD:master",
       "git push origin feature/x",
       "git push --all",
+      // --repo gives the remote, so every operand is a refspec (#119)
+      "git push --repo origin main",
+      "git push --repo=origin HEAD:main",
+      `git push --repo origin main ${OWN}`,
     ]) {
       expect(action(command), command).toBe("git_destructive");
     }
@@ -48,6 +52,9 @@ describe("a push that updates anything but the session's own branch asks (#92)",
       `git push -u origin ${OWN}`,
       `git push -u origin HEAD:refs/heads/${OWN}`,
       `git push origin HEAD:${OWN}`,
+      `git push --repo origin ${OWN}`,
+      `git push --repo origin HEAD`,
+      `git push --repo=origin HEAD:refs/heads/${OWN}`,
     ]) {
       expect(action(command), command).toBeNull();
     }
