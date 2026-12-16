@@ -19,6 +19,7 @@ import {
   protectedHits,
 } from "./policy";
 import { type RecheckCause, recheckWhy } from "./recheck";
+import { redactDetail } from "./redact";
 import { changeSize, overSizeLimit, sizeLimitText } from "./size";
 
 /** Everything the merge checks look at for one pull request. */
@@ -251,8 +252,8 @@ export function evaluateChecks(i: CheckInputs): { checks: MergeCheck[]; outcome:
     (i.recheck || !i.pr.headSha || i.approvedHead !== i.pr.headSha)
   )
     set("review", "pending", newCommitsDetail(i.approvedHead, i.pr.headSha));
-  else if (i.review.verdict === "approve") set("review", "pass", i.review.summary);
-  else set("review", "fail", `${i.review.verdict}: ${i.review.summary}`);
+  else if (i.review.verdict === "approve") set("review", "pass", redactDetail(i.review.summary));
+  else set("review", "fail", `${i.review.verdict}: ${redactDetail(i.review.summary)}`);
 
   const tests = files.filter(isTestFile);
   if (code.length === 0) set("tests", "pass", "No code changed");
@@ -277,7 +278,7 @@ export function evaluateChecks(i: CheckInputs): { checks: MergeCheck[]; outcome:
     set(
       "tests",
       "fail",
-      `Reviewer: tests are not adequate${i.review.tests.note ? ` (${i.review.tests.note})` : ""}`,
+      `Reviewer: tests are not adequate${i.review.tests.note ? ` (${redactDetail(i.review.tests.note)})` : ""}`,
     );
   else if (tests.length === 0 && !i.review.tests.notNeeded)
     set("tests", "fail", "Code changed but no test files were added or updated");
@@ -308,9 +309,9 @@ export function evaluateChecks(i: CheckInputs): { checks: MergeCheck[]; outcome:
       "No test results: add a `## Test results` section to the PR or attach the test output with attach_evidence",
     );
 
-  const concerns = i.review?.security.concerns ?? [];
+  const concerns = (i.review?.security.concerns ?? []).map(redactDetail);
   if (i.auditConfigured && i.audit && !i.audit.ok)
-    set("security", "fail", `Audit failed: ${i.audit.detail}`);
+    set("security", "fail", `Audit failed: ${redactDetail(i.audit.detail)}`);
   else if (concerns.length > 0) set("security", "fail", `Reviewer: ${concerns.join("; ")}`);
   else if (!reviewed && !(i.auditConfigured && !i.audit)) {
     const why = i.reviewOff

@@ -3,6 +3,7 @@ import { errorMessage } from "../errors";
 import { type FactoryContext, factoryNotice, pauseLoop, raiseInbox } from "./context";
 import { escalatedInboxId } from "./merge";
 import { shouldPause } from "./policy";
+import { redactDetail } from "./redact";
 import { isDarkFactory, raiseStuck, recordStuckDecision } from "./stuck";
 
 const AUDIT_TIMEOUT_MS = 5 * 60_000;
@@ -23,10 +24,13 @@ export function failItem(
 ): FactoryLoop {
   const at = ctx.now().toISOString();
   const kind = opts.kind ?? "checks";
+  // A reason can quote a check's detail (an audit's output, a reviewer's finding): it is
+  // stored on the item, shown in the PM's status and digest, and must carry no secret.
+  const safeReason = redactDetail(reason);
   ctx.store.updateItem(item.id, (i) => ({
     ...i,
     stage: "failed",
-    reason,
+    reason: safeReason,
     failureKind: kind,
     note: null,
     finishedAt: at,
@@ -40,8 +44,8 @@ export function failItem(
       title: `Factory item failed: ${item.title}`,
       text:
         kind === "infrastructure"
-          ? `${reason}. This is outside its code: the factory puts it back by itself once the cause is gone.`
-          : reason,
+          ? `${safeReason}. This is outside its code: the factory puts it back by itself once the cause is gone.`
+          : safeReason,
       itemIds: [item.id],
       wake: false,
     });
@@ -145,12 +149,10 @@ export async function runAudit(
     const res = await ctx.exec(cmd, args, { cwd, timeoutMs: AUDIT_TIMEOUT_MS });
     if (res.notFound) return { ok: false, detail: `${cmd} is not installed` };
     if (res.timedOut) return { ok: false, detail: "the audit timed out" };
-    const tail = `${res.stdout}\n${res.stderr}`
-      .trim()
-      .split(/\r?\n/)
-      .slice(-3)
-      .join(" ")
-      .slice(0, 300);
+    // Redacted before the 300-char cut: half a token no longer matches its format.
+    const tail = redactDetail(
+      `${res.stdout}\n${res.stderr}`.trim().split(/\r?\n/).slice(-3).join(" "),
+    ).slice(0, 300);
     return res.code === 0
       ? { ok: true, detail: `\`${command}\` passed` }
       : { ok: false, detail: tail || `exit ${res.code}` };

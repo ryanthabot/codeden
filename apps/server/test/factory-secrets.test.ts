@@ -1,0 +1,141 @@
+import type { FactoryItem, ReviewVerdictInit } from "@codeden/contracts";
+import { ReviewVerdict } from "@codeden/contracts";
+import { afterEach, describe, expect, it } from "vitest";
+import { createFactoryEnv, type FactoryEnv } from "./support/factory-env";
+
+/**
+ * A secret an audit or a reviewer finds stays inside the factory: it never reaches the public
+ * pull request comment, the item's merge-check details or its failure reason (which the PM's
+ * status and digest show). The vision: "No token, secret or credential appears in a log,
+ * transcript or commit".
+ */
+
+/** A GitHub token, one of the formats the redactor knows. */
+const SECRET = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+/** CodeDen's own MCP token format. */
+const MCP_TOKEN = "cdm_0123456789abcdefghijklmnopqrstuvwxyzABCD";
+const BEARER = "abc123def456";
+const PEM_KEY =
+  "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA1234\n-----END RSA PRIVATE KEY-----";
+
+let env: FactoryEnv;
+afterEach(() => env?.close());
+
+const APPROVE: ReviewVerdictInit = {
+  verdict: "approve",
+  summary: "Meets the criteria",
+  criteria: [{ criterion: "Counter increments", met: true }],
+  vision: { aligned: true },
+  tests: { adequate: true },
+  security: { concerns: [] },
+};
+
+/** The software factory with auto-merge, and the tuning the test needs. */
+const enable = (tuning: object = {}) =>
+  env.factory.setMode(env.project.id, {
+    mode: "software_factory",
+    limits: { ...env.project.factoryLimits, autoMerge: true },
+    tuning,
+  } as Parameters<FactoryEnv["factory"]["setMode"]>[1]);
+
+const tick = () => env.factory.tick(env.project.id);
+const item = (id: string) => env.factory.data.item(id) as FactoryItem;
+
+/** A classified feature, already analyzed, waiting for an agent. */
+function backlogItem(title = "Add a counter"): FactoryItem {
+  return env.factory.data.createItem({
+    projectId: env.project.id,
+    workKey: `issue:${Math.floor(Math.random() * 1000) + 1}`,
+    title,
+    summary: "Users want to count things",
+    source: "discovery",
+    stage: "backlog",
+    type: "feature",
+    investigation: {
+      kind: "analysis",
+      outcome: "implement",
+      summary: "Missing",
+      details: "A counter",
+      testPath: null,
+      at: new Date().toISOString(),
+    },
+    score: 0.5,
+    acceptanceCriteria: ["Counter increments"],
+    issue: { number: 3, url: "https://github.com/acme/app/issues/3", title },
+  });
+}
+
+/** Build an item until its PR is in verification (its checks run on the way). */
+async function toVerifying(it: FactoryItem) {
+  await tick();
+  const sessionId = item(it.id).builderSessionId as string;
+  env.gh.openPr({
+    sessionId,
+    title: it.title,
+    files: ["src/counter.ts", "test/counter.test.ts"],
+  });
+  await env.setStatus(sessionId, "idle");
+  await tick();
+  return item(it.id);
+}
+
+/** Every public and recorded text of the item: comments, reason, checks and PM notices. */
+function published(id: string): string {
+  return [
+    ...env.gh.comments.map((c) => c.body),
+    item(id).reason ?? "",
+    ...item(id).checks.map((c) => c.detail ?? ""),
+    ...env.notices.map((n) => JSON.stringify(n)),
+  ].join("\n");
+}
+
+describe("factory secrets", () => {
+  it("redacts a secret the audit prints from its detail and the PR comment", async () => {
+    env = createFactoryEnv({
+      exec: async () => ({
+        code: 1,
+        stdout: `GITHUB_TOKEN=${SECRET}`,
+        stderr: "",
+        notFound: false,
+        timedOut: false,
+        path: null,
+      }),
+    });
+    await enable({ auditCommand: "fake-audit --all", maxFixAttempts: 0 });
+    const it1 = backlogItem();
+    await toVerifying(it1);
+
+    expect(env.execs.map((e) => e.command)).toContain("fake-audit");
+    const all = published(it1.id);
+    expect(all).toContain("Audit failed");
+    expect(all).toContain("GITHUB_TOKEN=[redacted]");
+    expect(all).not.toContain(SECRET);
+  });
+
+  it("redacts a secret a reviewer quotes from its checks, reason and the PR comment", async () => {
+    env = createFactoryEnv();
+    await enable({ maxReviewRounds: 1 });
+    const verifying = await toVerifying(backlogItem());
+    const reviewer = env.repo.get(verifying.reviewerSessionId as string);
+    env.factory.submitReview(
+      reviewer,
+      ReviewVerdict.parse({
+        ...APPROVE,
+        verdict: "request_changes",
+        summary: `src/auth.ts:12 logs this header:\nAuthorization: Bearer ${BEARER}\n${PEM_KEY}`,
+        security: { concerns: [`src/config.ts:40 holds ${MCP_TOKEN}`] },
+      }),
+    );
+    await tick();
+
+    const all = published(verifying.id);
+    expect(all).toContain("request_changes");
+    // What it found and where stays readable; the secret itself never does.
+    expect(all).toContain("src/auth.ts:12");
+    expect(all).toContain("src/config.ts:40");
+    expect(all).toContain("[redacted]");
+    for (const secret of [BEARER, MCP_TOKEN, "MIIEowIBAAKCAQEA1234"]) {
+      expect(all).not.toContain(secret);
+    }
+  });
+});
