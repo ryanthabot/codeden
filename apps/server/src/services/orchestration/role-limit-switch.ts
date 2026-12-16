@@ -37,7 +37,7 @@ import type { ReplaceReason, RoleSessions } from "./role-sessions";
 
 export interface RoleLimitSwitchDeps {
   store: Pick<EventStore, "append">;
-  repo: Pick<SessionRepo, "find" | "setStartMeta" | "limitWaits">;
+  repo: Pick<SessionRepo, "find" | "setStartMeta">;
   roles: Pick<RoleSessions, "fallBack">;
   inbox: Pick<InboxService, "put">;
   projects: Pick<ProjectService, "get">;
@@ -203,24 +203,6 @@ export class RoleLimitSwitch {
   /** Resolves once the switches started so far are done (tests). */
   idle(): Promise<void> {
     return this.work;
-  }
-
-  /**
-   * Server start: arm again the waits a restart interrupted. Their timers and messages lived in
-   * memory; each wait is kept with its session's start metadata, so it is read back here and
-   * tried at (or right after) its reset instead of being dropped.
-   */
-  rearm(): void {
-    const now = this.deps.now?.() ?? Date.now();
-    for (const { session, wait } of this.deps.repo.limitWaits()) {
-      const at = Date.parse(wait.at);
-      if (!Number.isFinite(at)) {
-        this.clearWait(session.id);
-        continue;
-      }
-      const timer = this.armRetry(session.id, Math.max(0, at - now));
-      this.waiting.set(session.id, { timer, first: wait.first ?? undefined, at: wait.at });
-    }
   }
 
   dispose(): void {
@@ -423,6 +405,7 @@ export class RoleLimitSwitch {
     current: ModelTarget,
     fallback: ReturnType<typeof afterLimit>,
     hit: {
+      retryAt: string | null;
       at: TurnRef;
       reason: "usage_limit" | "provider_unavailable";
     },
@@ -436,15 +419,13 @@ export class RoleLimitSwitch {
       fromModel: current.model,
       to: null,
       toModel: null,
-      // Only an armed wait is promised again in the notice.
-      retryAt: at,
+      retryAt: at ?? hit.retryAt,
       ...(unavailable ? { cause: "provider_unavailable" as const } : {}),
     };
     this.notice(session.id, hit.at, data, this.text(data));
     const first = this.lastSent.get(session.id);
     this.cancelWaiting(session.id);
     if (!at) return;
-    this.keepWait(session.id, first, at);
     const ms = Math.max(0, Date.parse(at) - now);
     const timer = this.armRetry(session.id, ms);
     // The state this wait acts on goes with it: the retry must pick from these limits, not
@@ -456,38 +437,19 @@ export class RoleLimitSwitch {
   private async retry(sessionId: string): Promise<void> {
     const entry = this.waiting.get(sessionId);
     this.waiting.delete(sessionId);
-    if (!entry) return;
     const found = this.deps.repo.find(sessionId);
     const session = found?.session;
-    if (!session) {
-      this.clearWait(sessionId);
-      return;
-    }
-    if (this.ended(session)) {
-      this.dropWait(session);
-      return;
-    }
+    if (!entry || !session || session.archivedAt) return;
     const now = this.deps.now?.() ?? Date.now();
     const fallback = entry.fallback;
     const limited = fallback.limited;
     const current: ModelTarget = { provider: session.provider, model: session.model };
     const providers = this.deps.runner.providers();
     const role = session.role !== "agent";
-    const ready = await this.readyProviders();
-    // A Stop or an archive may have come while the readiness check ran.
-    const still = this.deps.repo.find(sessionId)?.session;
-    if (!still) {
-      this.clearWait(sessionId);
-      return;
-    }
-    if (this.ended(still)) {
-      this.dropWait(still);
-      return;
-    }
     const next = pickTarget({
       preferred: this.preferred(session),
       providers: role ? providers : providers.filter((p) => p.id === session.provider),
-      ready,
+      ready: await this.readyProviders(),
       limited,
       now,
       readOnly: role,
@@ -498,20 +460,9 @@ export class RoleLimitSwitch {
       // Still nothing: wait for the next limit to reset (then it waits for the role's next
       // message instead of asking in a loop).
       const at = earliestLimit(limited, now);
-      if (!at) {
-        // Nothing is limited any more, but nothing could take the turn either (the runner may
-        // still be starting): the message goes back to the durable queue instead of being lost.
-        if (entry.first) {
-          this.deps.sessions.adoptQueued(sessionId, [entry.first]);
-          this.clearWait(sessionId);
-          return;
-        }
-        this.dropWait(still, "no model or provider was ready to take it");
-        return;
-      }
+      if (!at) return;
       const timer = this.armRetry(sessionId, Math.max(0, Date.parse(at) - now));
       this.waiting.set(sessionId, { ...entry, timer, at });
-      this.keepWait(sessionId, entry.first, at);
       return;
     }
     const effort = effortFor(
@@ -531,7 +482,6 @@ export class RoleLimitSwitch {
         fallback: home ? { ...fallback, until: null } : fallback,
       }));
       if (entry.first) this.deps.sessions.adoptQueued(sessionId, [entry.first]);
-      this.clearWait(sessionId);
       return;
     }
     // The same state travels to the new session: home's reset time is kept, so the role goes
@@ -544,7 +494,6 @@ export class RoleLimitSwitch {
       first: entry.first,
     });
     if (!created && entry.first) this.deps.sessions.adoptQueued(sessionId, [entry.first]);
-    this.clearWait(sessionId);
   }
 
   /**
@@ -564,67 +513,9 @@ export class RoleLimitSwitch {
 
   private cancelWaiting(sessionId: string): void {
     const entry = this.waiting.get(sessionId);
-    if (entry) {
-      this.clearTimer(entry.timer);
-      this.waiting.delete(sessionId);
-    }
-    this.clearWait(sessionId);
-  }
-
-  /** Keep a wait with its session, so a restart arms it again (the timer lives in memory). */
-  private keepWait(sessionId: string, first: Sent | undefined, at: string): void {
-    this.deps.repo.setStartMeta(sessionId, (meta) => ({
-      ...(meta ?? EMPTY_META),
-      limitWait: { first: first ?? null, at },
-    }));
-  }
-
-  /** Forget a session's kept wait, if it has one. */
-  private clearWait(sessionId: string): void {
-    if (!this.deps.repo.find(sessionId)?.startMeta?.limitWait) return;
-    this.deps.repo.setStartMeta(sessionId, (meta) => ({
-      ...(meta ?? EMPTY_META),
-      limitWait: null,
-    }));
-  }
-
-  /** Whether a session is stopped or archived, so no turn runs on it any more. */
-  private ended(session: Session): boolean {
-    return !!session.archivedAt || session.status === "stopped";
-  }
-
-  /**
-   * Drop a wait the session can no longer take, and say so: the owner was told the message
-   * would be tried again, so losing it must not be silent.
-   */
-  private dropWait(session: Session, why?: string): void {
-    this.clearWait(session.id);
-    const reason =
-      why ?? (session.archivedAt ? "the session was archived" : "the session was stopped");
-    const now = new Date(this.deps.now?.() ?? Date.now()).toISOString();
-    const project = session.projectId ? this.deps.projects.get(session.projectId) : null;
-    const who = project ? `${roleName("pm")} of ${project.name}` : roleName("orchestrator");
-    this.deps.inbox.put({
-      id: `inbox:limit-wait:${session.role === "pm" ? `pm:${session.projectId}` : "orchestrator"}`,
-      kind: "message",
-      status: "open",
-      priority: "normal",
-      notify: "failure",
-      title: `${who}: a message waiting for a usage limit was not retried`,
-      body: `The message to ${who} that waited for a usage limit to reset was not sent again: ${reason}. Send it again if you still need it.`,
-      projectId: session.projectId,
-      sessionId: session.id,
-      threadId: null,
-      itemId: null,
-      requestId: null,
-      issue: null,
-      pr: null,
-      automationRunId: null,
-      createdAt: now,
-      updatedAt: now,
-      resolvedAt: null,
-      resolution: null,
-    });
+    if (!entry) return;
+    this.clearTimer(entry.timer);
+    this.waiting.delete(sessionId);
   }
 
   /** A Stop, an archive or a new message takes over the switch deciding the session's turn. */

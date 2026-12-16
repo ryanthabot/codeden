@@ -225,7 +225,6 @@ export class OrchestrationService {
       }
     });
     this.delivery.rearm();
-    this.limits.rearm();
     this.reminders.start();
   }
 
