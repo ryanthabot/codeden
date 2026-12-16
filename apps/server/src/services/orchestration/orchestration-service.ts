@@ -164,6 +164,7 @@ export class OrchestrationService {
     });
     this.wakes = new WakeScheduler((key) => this.fire(key), {
       ...deps.options?.wake,
+      log: deps.log,
       onSuppressed: (key, until) =>
         deps.log?.(
           `orchestration: loop guard holds wakes for ${key} until ${new Date(until).toISOString()}`,
