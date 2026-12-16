@@ -1,5 +1,5 @@
 import { extname } from "node:path";
-import type { GitHubRepo } from "@codeden/contracts";
+import { type GitHubRepo, redactAndCount } from "@codeden/contracts";
 import type { GithubClient } from "./client";
 
 /** The orphan branch evidence is committed to (§9). */
@@ -177,7 +177,11 @@ const TEST_OUTPUT_LIMIT = 50_000;
 /** First line of every evidence comment (the factory's merge checks look for it). */
 export const EVIDENCE_HEADING = "### Evidence from CodeDen";
 
-/** The Markdown comment for published evidence, a summary and optional test output. */
+/**
+ * The Markdown comment for published evidence, a summary and optional test output. Test output
+ * is redacted first (tokens, keys, passwords, credentials in URLs): it is raw command output,
+ * and the comment stays on GitHub. Ordinary lines (test names, paths, stack frames) are kept.
+ */
 export function evidenceComment(opts: {
   files: PublishedEvidence[];
   summary?: string;
@@ -196,7 +200,7 @@ export function evidenceComment(opts: {
     parts.push("");
   }
   if (opts.testOutput) {
-    let output = opts.testOutput.replace(/```/g, "ʼʼʼ");
+    let output = redactAndCount(opts.testOutput).text.replace(/```/g, "ʼʼʼ");
     if (output.length > TEST_OUTPUT_LIMIT) {
       output = `... (truncated)\n${output.slice(output.length - TEST_OUTPUT_LIMIT)}`;
     }
