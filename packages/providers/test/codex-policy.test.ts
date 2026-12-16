@@ -58,7 +58,6 @@ describe("Codex requests under CodeDen's policy (§11.2)", () => {
     for (const cmd of [
       "git add -A && git commit -m 'feat: x'",
       "pnpm install",
-      "git push -u origin HEAD",
       "npm ci && npm test",
       "curl -s http://localhost:3000/health",
     ]) {
@@ -82,6 +81,7 @@ describe("Codex requests under CodeDen's policy (§11.2)", () => {
   it("asks the user for what Auto flags as risky, with the classifier's reason", async () => {
     for (const [cmd, action] of [
       ["git push --force origin main", "git_destructive"],
+      ["git push -u origin HEAD", "git_destructive"],
       ["rm -rf /home/me/projects", "outside_worktree"],
       ["cat .env", "secrets"],
       ["npm install -g typescript", "other"],

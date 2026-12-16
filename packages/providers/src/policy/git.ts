@@ -11,8 +11,9 @@ export interface GitContext {
 }
 
 /**
- * Git rules of the risk classifier (§11.2): force pushes, deleting refs, global config. `args`
- * keep their case (`-D` is not `-d`, branch names are case-sensitive).
+ * Git rules of the risk classifier (§11.2): pushes that aren't the session's own branch, force
+ * pushes, deleting refs, global config. `args` keep their case (`-D` is not `-d`, branch names
+ * are case-sensitive).
  */
 export function classifyGit(
   args: string[],
@@ -66,9 +67,11 @@ function deletesUnmerged(args: string[]): boolean {
 const PUSH_VALUED = new Set(["-o", "--push-option", "--repo", "--receive-pack", "--exec"]);
 
 /**
- * Force pushes and remote deletions ask. A force push with a lease (`--force-with-lease`) of
- * the session's own branch doesn't: it only rewrites the session's own work, and the lease
- * refuses if someone else pushed there since.
+ * Force pushes, remote deletions and pushes of any branch but the session's own ask: a plain
+ * `git push origin HEAD:main` would land work on the default branch without the pull request,
+ * the second reading or CI. A force push with a lease (`--force-with-lease`) of the session's
+ * own branch doesn't: it only rewrites the session's own work, and the lease refuses if someone
+ * else pushed there since.
  */
 function classifyPush(args: string[], ctx: GitContext): RiskAssessment {
   const flags = args.filter((a) => a.startsWith("-")).map((a) => a.toLowerCase());
@@ -83,11 +86,13 @@ function classifyPush(args: string[], ctx: GitContext): RiskAssessment {
   ) {
     return risky("git_destructive", "Deletes a remote branch");
   }
+  const own = pushesOwnBranch(flags, operands.slice(1), ctx);
   const hard = flags.some((a) => a === "--force" || a === "--mirror" || /^-[a-z]*f[a-z]*$/.test(a));
   const lease = flags.some((a) => a.startsWith("--force-with-lease"));
-  if (hard || (lease && !pushesOwnBranch(flags, operands.slice(1), ctx))) {
+  if (hard || (lease && !own)) {
     return risky("git_destructive", "Force-pushes, which can overwrite remote history");
   }
+  if (!own) return risky("git_destructive", "Pushes a ref that isn't the session's own branch");
   return SAFE;
 }
 

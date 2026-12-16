@@ -36,8 +36,6 @@ describe("classifyCommand", () => {
       "npm install",
       "pnpm add -D vitest",
       "git status && git diff",
-      "git push origin feature/x",
-      "git push -u origin HEAD",
       "rm -rf node_modules dist",
       "rm -rf ./build/tmp",
       "ls -la | grep foo",
