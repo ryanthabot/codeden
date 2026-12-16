@@ -140,6 +140,26 @@ describe("commands run through other tools", () => {
     asksAtAuto([`awk '{ system("rm -rf " $1) }' list`]);
   });
 
+  it("classifies what sed's e command and e flag run", () => {
+    asksAtBoth([
+      "sed '1e rm -rf /other' f",
+      "sed -n '1e rm -rf /other' f",
+      "sed -e '1e rm -rf /other' f",
+      "sed '1,2e rm -rf /other' f",
+      "sed 's/x/rm -rf \\/other/e' f",
+      "sed 's|x|rm -rf /other|e' f",
+    ]);
+    asksAtAuto(["sed '1e' f", "sed 's/x/y/e' f"]);
+    neverAsks([
+      "sed 's/x/y/' f",
+      "sed 's/e/x/' f",
+      "sed 's/x/e/' f",
+      "sed -n '1,40p' f",
+      "sed '/x/d' f",
+      "sed 'y/abc/exy/' f",
+    ]);
+  });
+
   it("classifies what find, fd and xargs run", () => {
     asksAtBoth([
       "find . -exec sh -c 'rm -rf /other' \\;",

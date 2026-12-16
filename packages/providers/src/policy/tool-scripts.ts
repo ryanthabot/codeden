@@ -2,6 +2,7 @@ import { binName, unwrap } from "./command-words";
 import { type DeleteContext, listedPaths } from "./deletes";
 import { GIT_GLOBAL_VALUED } from "./git";
 import type { InlineScript } from "./inline-scripts";
+import { matchesLong } from "./read-only-options";
 import { readFd, readFind, xargsCommand } from "./search-runs";
 import type { SimpleCommand } from "./shell";
 import type { Feed } from "./stdin-scripts";
@@ -9,7 +10,8 @@ import type { Feed } from "./stdin-scripts";
 /**
  * Commands that a tool runs for the command line (§11.2), beside the shells' own inline scripts
  * (`./inline-scripts`): git (`rebase --exec`, `bisect run`, `submodule foreach`, an alias or
- * another setting given with `-c` that names a command), `awk`'s `system()` and pipes, `trap`,
+ * another setting given with `-c` that names a command), `awk`'s `system()` and pipes, sed's
+ * `e` command and `e` substitution flag, `trap`,
  * `alias`, what `find -exec`, `fd -x`, `xargs` and GNU `parallel` run on what they are given, the
  * tool a package runner starts (`npx rimraf x`, `pnpm exec`, `uv run`, and a file tool a package
  * manager runs by name: `pnpm rimraf x`, `yarn run cpy a b`), what `dotenv` runs, and a PowerShell
@@ -183,6 +185,224 @@ function awkScripts(args: string[]): InlineScript[] {
     if (calls > found) out.push(line(/\bsystem\s*\(\s*"([^"]*)"/.exec(program)?.[1] ?? "", true));
   }
   return out;
+}
+
+/**
+ * The end of a sed regexp that starts at `from`, after its closing `delim`: a backslash escapes
+ * the next character, and a `/` inside a bracket expression does not close it.
+ */
+function regexEnd(script: string, from: number, delim: string): number {
+  let bracket = false;
+  let opened = false;
+  for (let i = from; i < script.length; i += 1) {
+    const c = script[i] as string;
+    if (c === "\\") i += 1;
+    else if (c === "\n") return i;
+    else if (!bracket && c === delim) return i + 1;
+    else if (c === "[" && !bracket) {
+      bracket = true;
+      opened = true;
+    } else if (c === "]" && bracket && !opened) bracket = false;
+    else opened = false;
+  }
+  return script.length;
+}
+
+/** A command sed runs: its text, and whether some of it is only known when it runs. */
+interface SedRun {
+  text: string;
+  dynamic: boolean;
+}
+
+/**
+ * The shell commands a sed script runs: the text after an `e` command (or the pattern space,
+ * which isn't written out, when it has none), and the replacement of a substitution with the
+ * `e` flag (the whole pattern space runs, so only the replacement is known). Sed's script
+ * syntax is read command by command, so an `e` inside another command's text or a filename is
+ * not taken for one.
+ */
+function sedRuns(script: string): SedRun[] {
+  const out: SedRun[] = [];
+  const n = script.length;
+  let i = 0;
+  const digits = () => {
+    while (i < n && /\d/.test(script[i] as string)) i += 1;
+  };
+  const spaces = () => {
+    while (i < n && (script[i] === " " || script[i] === "\t")) i += 1;
+  };
+  /** An address: a line number (with `~step`), `$`, `/regexp/` or `\cregexpc`. */
+  const address = () => {
+    if (script[i] === "$") i += 1;
+    else if (/\d/.test(script[i] ?? "")) {
+      digits();
+      if (script[i] === "~") {
+        i += 1;
+        digits();
+      }
+    } else if (script[i] === "/") i = regexEnd(script, i + 1, "/");
+    else if (script[i] === "\\" && script[i + 1] !== undefined)
+      i = regexEnd(script, i + 2, script[i + 1] as string);
+  };
+  /** Skip a label or a version, which ends at a `;` or the line's end. */
+  const toSeparator = () => {
+    while (i < n && script[i] !== "\n" && script[i] !== ";") i += 1;
+  };
+  /** Skip to the line's end (a comment, an `e` command's text, a filename). */
+  const toNewline = () => {
+    while (i < n && script[i] !== "\n") i += 1;
+  };
+  /** Skip an a/i/c text, with its `\` continuations. */
+  const toLineEnd = () => {
+    while (i < n && script[i] !== "\n") i += script[i] === "\\" ? 2 : 1;
+  };
+  /** The `e` command: the rest of the line, or the pattern space when there is none. */
+  const execute = () => {
+    const start = i;
+    toNewline();
+    const text = script.slice(start, i).replace(/^[ \t]+/, "");
+    out.push({ text, dynamic: text === "" });
+  };
+  /** `s<delim>regexp<delim>replacement<delim>flags`. */
+  const substitution = () => {
+    const delim = script[i];
+    if (delim === undefined || delim === "\\" || delim === "\n") {
+      toLineEnd();
+      out.push({ text: "", dynamic: true });
+      return;
+    }
+    i = regexEnd(script, i + 1, delim);
+    const start = i;
+    while (i < n && script[i] !== "\n" && script[i] !== delim) i += script[i] === "\\" ? 2 : 1;
+    const replacement = script.slice(start, i);
+    if (script[i] === delim) i += 1;
+    let flags = "";
+    while (i < n && !/[;\n}#]/.test(script[i] as string)) {
+      const c = script[i] as string;
+      flags += c;
+      i += 1;
+      // The `w` flag's filename runs to the line's end: an `e` after it is part of the name.
+      if (c === "w" || c === "W") {
+        toLineEnd();
+        break;
+      }
+    }
+    if (flags.includes("e")) out.push({ text: replacement, dynamic: true });
+  };
+  /** `y<delim>src<delim>dst<delim>`. */
+  const transliterate = () => {
+    const delim = script[i];
+    if (delim === undefined || delim === "\n") {
+      toLineEnd();
+      return;
+    }
+    for (let part = 0; part < 2; part += 1) {
+      while (i < n && script[i] !== "\n" && script[i] !== delim) i += script[i] === "\\" ? 2 : 1;
+      if (script[i] === delim) i += 1;
+    }
+  };
+  while (i < n) {
+    const c = script[i] as string;
+    if (c === " " || c === "\t" || c === "\n" || c === ";" || c === "}") {
+      i += 1;
+      continue;
+    }
+    if (c === "#") {
+      toNewline();
+      continue;
+    }
+    address();
+    spaces();
+    if (script[i] === ",") {
+      i += 1;
+      spaces();
+      if (script[i] === "+" || script[i] === "~") {
+        i += 1;
+        digits();
+      } else address();
+      spaces();
+    }
+    if (script[i] === "!") {
+      i += 1;
+      spaces();
+    }
+    const command = script[i];
+    if (command === undefined) break;
+    i += 1;
+    if (command === "s") substitution();
+    else if (command === "y") transliterate();
+    else if (command === "e") execute();
+    // An a/i/c text may continue on the next line with a `\`.
+    else if (/[aic]/.test(command)) toLineEnd();
+    // File names (r/R/w/W) and comments run to the line's end.
+    else if (/[rRwW#]/.test(command)) toNewline();
+    // Labels and GNU sed's version, which end at a `;`.
+    else if (/[:btTv]/.test(command)) toSeparator();
+  }
+  return out;
+}
+
+/**
+ * The commands a `sed` runs through its `e` command or an `e` substitution flag. Scripts come
+ * from `-e` (also inside a cluster such as `-ne`, with the rest of the word as the script) and
+ * `--expression` (abbreviations count), else from the first operand; with a script file (`-f`)
+ * the operand is a file, and the script it holds is not read.
+ */
+function sedScripts(cmd: SimpleCommand, args: string[]): InlineScript[] {
+  const scripts: { text: string; word: string }[] = [];
+  const operands: { text: string; word: string }[] = [];
+  let explicit = false;
+  let fromFile = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] as string;
+    if (arg === "--") {
+      operands.push(...args.slice(i + 1).map((word) => ({ text: word, word })));
+      break;
+    }
+    if (arg.startsWith("--")) {
+      if (matchesLong(arg, "--file")) fromFile = true;
+      else if (matchesLong(arg, "--expression")) {
+        explicit = true;
+        const at = arg.indexOf("=");
+        if (at >= 0) scripts.push({ text: arg.slice(at + 1), word: arg });
+        else {
+          scripts.push({ text: args[i + 1] ?? "", word: args[i + 1] ?? "" });
+          i += 1;
+        }
+      } else if (matchesLong(arg, "--line-length") && !arg.includes("=")) i += 1;
+      continue;
+    }
+    if (arg.startsWith("-") && arg !== "-") {
+      for (let j = 1; j < arg.length; j += 1) {
+        const c = arg[j] as string;
+        // `-i`/`-I` edit in place (letters after are the backup suffix), `-f` reads a script file.
+        if (c === "i" || c === "I" || c === "f") {
+          if (c === "f") fromFile = true;
+          break;
+        }
+        if (c === "e" || c === "l") {
+          const attached = arg.slice(j + 1);
+          const value = attached || args[i + 1] || "";
+          if (!attached) i += 1;
+          if (c === "e") {
+            explicit = true;
+            scripts.push({ text: value, word: attached ? arg : (args[i] ?? "") });
+          }
+          break;
+        }
+      }
+      continue;
+    }
+    operands.push({ text: arg, word: arg });
+  }
+  if (!explicit && !fromFile && operands[0]) scripts.push(operands[0]);
+  return scripts.flatMap(({ text, word }) => {
+    const runs = sedRuns(text);
+    // A script the shell filled in isn't all written out: what it runs is only known when it runs.
+    const dynamic = expands(cmd, word);
+    if (runs.length === 0) return dynamic ? [line("", true)] : [];
+    return runs.map((run) => line(run.text, run.dynamic || dynamic));
+  });
 }
 
 /** What a search runs on what it finds, with each folder it searches in place of `{}`. */
@@ -402,6 +622,7 @@ export function toolScripts(
   const blocks = scriptBlocks(cmd);
   if (bin === "git") return [...blocks, ...gitScripts(cmd, args)];
   if (/^[gmn]?awk$/.test(bin)) return [...blocks, ...awkScripts(args)];
+  if (bin === "sed") return [...blocks, ...sedScripts(cmd, args)];
   if (bin === "find" || bin === "fd") return [...blocks, ...searchScripts(cmd, bin, args)];
   if (bin === "xargs" || bin === "parallel") {
     const fed = feed.source ? listedPaths(feed.source, ctx).slice(0, MAX_PLACES) : [];
