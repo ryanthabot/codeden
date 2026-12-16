@@ -30,6 +30,11 @@ const usage = (retryAt: string): ErrorInfo => ({
   retryable: true,
   retryAt,
 });
+const unavailable: ErrorInfo = {
+  message: "Upstream request failed: Endpoint is unavailable.",
+  kind: "provider_unavailable",
+  retryable: true,
+};
 
 describe("the reducer leaves passing failures of agent sessions to auto-retry", () => {
   const fail = (role: "agent" | "pm", error: ErrorInfo) => {
@@ -47,6 +52,7 @@ describe("the reducer leaves passing failures of agent sessions to auto-retry", 
   it("keeps the session idle with no inbox item for transient failures and usage limits", () => {
     expect(fail("agent", transient)).toEqual({ status: "idle", inbox: [] });
     expect(fail("agent", usage("2026-11-10T20:00:00.000Z"))).toEqual({ status: "idle", inbox: [] });
+    expect(fail("agent", unavailable)).toEqual({ status: "idle", inbox: [] });
   });
 
   it("fails everything else, and role sessions, at once", () => {
@@ -106,6 +112,26 @@ describe("planRetry", () => {
     });
   });
 
+  it("backs off bounded retries after an unavailable endpoint, then gives up", () => {
+    const one = [turn("u3", at, unavailable), turn("u2", at, null, "completed")];
+    expect(planRetry(session, one, opts)).toMatchObject({
+      action: "retry",
+      attempt: 1,
+      at: t0 + 20_000,
+    });
+    const four = [
+      turn("u6", at, unavailable),
+      turn("u5", at, unavailable),
+      turn("u4", at, unavailable),
+      turn("u3", at, unavailable),
+    ];
+    expect(planRetry(session, four, opts)).toMatchObject({
+      action: "give_up",
+      attempt: 4,
+      exhausted: true,
+    });
+  });
+
   it("does nothing once a newer turn ran, the session isn't idle, or it's an orchestrator", () => {
     const failed = [turn("u2", at, transient)];
     expect(planRetry(session, [turn("u3", at, null, "running"), ...failed], opts).action).toBe(
@@ -131,6 +157,9 @@ describe("planRetry", () => {
     );
     expect(continueMessage(usage(at))).toBe(
       "Previous turn stopped (usage limit reached); continue where you left off.",
+    );
+    expect(continueMessage(unavailable)).toBe(
+      "Previous turn stopped (provider endpoint unavailable); continue where you left off.",
     );
   });
 });

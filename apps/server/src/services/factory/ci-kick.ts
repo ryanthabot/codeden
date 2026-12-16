@@ -5,7 +5,7 @@ import type { FactoryPr } from "./github-port";
 import { startIntegrator } from "./integrator";
 import { prGone } from "./pr-gone";
 import { ciKickPrompt } from "./prompts-integration";
-import { repairSlot, usablePrAgent } from "./rebase";
+import { repairSlot, UPDATE, usablePrAgent } from "./rebase";
 import { isBusy } from "./sessions";
 
 /**
@@ -27,11 +27,8 @@ const KICKED = "ci_kicked_";
 /** The nudge a recovery sets so the verify step starts CI again. */
 export const CI_KICK_NUDGE = KICK;
 
-function note(ctx: FactoryContext, item: FactoryItem, text: string, drop = false): void {
-  ctx.store.updateItem(item.id, (i) => {
-    const { [KICK]: _kick, ...rest } = i.nudges;
-    return { ...i, note: text, nudges: drop ? rest : i.nudges };
-  });
+function note(ctx: FactoryContext, item: FactoryItem, text: string): void {
+  ctx.store.updateItem(item.id, (i) => ({ ...i, note: text }));
 }
 
 /**
@@ -70,12 +67,17 @@ export async function kickCi(
   try {
     if ((await ctx.github.behindBy(project.id, pr.ref.number, sha)) > 0) {
       await ctx.github.updateBranch(project.id, pr.ref.number, sha);
-      note(
-        ctx,
-        item,
-        "CI never started: updating the branch with the default branch to start it",
-        true,
-      );
+      const at = ctx.now().toISOString();
+      ctx.store.updateItem(item.id, (i) => {
+        const { [KICK]: _kick, ...nudges } = i.nudges;
+        return {
+          ...i,
+          note: "CI never started: updating the branch with the default branch to start it",
+          // The new head only merges the default branch in: the audit of this one still holds
+          // (`carryAuditOver`), as after the merge queue's update.
+          nudges: { ...nudges, [`${UPDATE}${sha}`]: at },
+        };
+      });
       return true;
     }
   } catch (error) {

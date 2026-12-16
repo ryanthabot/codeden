@@ -87,6 +87,11 @@ export interface ServicesOptions {
   store: EventStore;
   settings: SettingsStore;
   paths: HomePaths;
+  /**
+   * CodeDen's install token (§15): text an agent writes that leaves the app through GitHub is
+   * redacted against it, as transcript export already is.
+   */
+  installToken?: string;
   /** The home runner: provider detection, utility jobs, orchestrator and PMs. */
   runner: RunnerPort;
   /** Routes each session to its own runner (`docs/remote-runners.md` §8); default: `runner`. */
@@ -398,6 +403,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     exec,
     secrets: opts.secrets,
     home: opts.paths.home,
+    installToken: opts.installToken,
     git: gitBroker,
     ...opts.github,
     log: opts.log,
@@ -473,6 +479,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     // The factory is created below; a role's fallback and the digest ask it when needed.
     readyProviders: async () =>
       (await factory.providerChoices()).flatMap((c) => (c.runnable ? [c.id] : [])),
+    providerMessage: (id) => factory.providerRunnable(id).message,
     factoryLoop: (projectId) => factory.loopSummary(projectId),
     options: opts.orchestration,
     log: opts.log,

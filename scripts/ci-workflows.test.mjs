@@ -1,25 +1,12 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { runsPackedCli, workflowCommands } from "./ci-workflows.mjs";
-
-/**
- * `curl` piped into another command, e.g. `curl -sf URL | grep -q x`: quoted strings are skipped,
- * and `||`, `&&` and `;` end the curl command first. A reader that stops early (`grep -q` after
- * its match, `head`) closes the pipe while curl may still be writing, so curl exits 23 and the
- * step fails under `-eo pipefail` although the check passed (#539). Write the response to a file
- * and read the file.
- */
-const CURL_PIPED = /\bcurl\b(?:"[^"]*"|'[^']*'|[^"'|;&\n]|&(?!&))*\|(?!\|)/;
-
-/** The lines of a workflow (continuations joined, comments dropped) where curl is piped. */
-function curlPipes(text) {
-  return workflowCommands(text).filter((line) => CURL_PIPED.test(line));
-}
+import { ciSources, curlPipes, pipedCurls, runsPackedCli } from "./ci-workflows.mjs";
 
 const WORKFLOWS = fileURLToPath(new URL("../.github/workflows/", import.meta.url));
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 /** A workflow file, parsed. */
 function workflow(name) {
@@ -108,12 +95,9 @@ describe("CI workflows", () => {
   });
 
   it("never pipe curl's output into another command", () => {
-    const found = readdirSync(WORKFLOWS)
-      .filter((name) => /\.ya?ml$/.test(name))
-      .flatMap((name) =>
-        curlPipes(readFileSync(join(WORKFLOWS, name), "utf8")).map((line) => `${name}: ${line}`),
-      );
-    expect(found, "write the response to a file and grep the file").toEqual([]);
+    expect(pipedCurls(ciSources(ROOT)), "write the response to a file and grep the file").toEqual(
+      [],
+    );
   });
 
   // The upstream sync runs new code from the official project and its dependency install

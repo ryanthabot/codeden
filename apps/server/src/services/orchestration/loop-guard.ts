@@ -92,6 +92,7 @@ export class LoopGuard {
   constructor(private readonly deps: LoopGuardDeps) {
     this.relays = new WakeScheduler((key) => this.deliverHeld(key.slice("pm:".length)), {
       ...deps.options,
+      log: deps.log,
       onSuppressed: (key, until) =>
         deps.log?.(
           `orchestration: loop guard holds the orchestrator's messages to ${key} until ${new Date(until).toISOString()}`,
