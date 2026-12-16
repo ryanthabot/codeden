@@ -167,6 +167,104 @@ describe("factory secrets", () => {
       expect(stored).not.toContain(secret);
   });
 
+  it("redacts a reproduction report where it is stored and commented", async () => {
+    env = createFactoryEnv();
+    await enable();
+    const bug = env.gh.openIssue({
+      projectId: env.project.id,
+      title: "Save crashes on empty title",
+      author: "codeden",
+    });
+    await tick();
+    const id = env.factory.data.items(env.project.id).find((i) => i.issue?.number === bug.number)
+      ?.id as string;
+    const builder = env.repo.get(item(id).builderSessionId as string);
+    await env.factory.reportReproduction(builder, {
+      reproduced: true,
+      summary: `save('') throws while reading ${SECRET}`,
+      steps: `GITHUB_TOKEN=${SECRET}\npnpm test`,
+      evidence: `Authorization: Bearer ${SECRET}`,
+      testPath: "test/save.test.ts",
+    });
+
+    const stored = JSON.stringify(item(id).investigation);
+    const commented = env.gh.comments.map((c) => c.body).join("\n");
+    for (const text of [stored, commented]) {
+      expect(text).toContain("[redacted]");
+      expect(text).not.toContain(SECRET);
+    }
+    // Ordinary text stays readable.
+    expect(stored).toContain("save('') throws while reading");
+    expect(commented).toContain("test/save.test.ts");
+  });
+
+  it("redacts a not-reproduced stop's summary, reason and comment", async () => {
+    env = createFactoryEnv();
+    await enable();
+    const bug = env.gh.openIssue({
+      projectId: env.project.id,
+      title: "Login fails sometimes",
+      author: "codeden",
+      labels: ["bug"],
+    });
+    await tick();
+    const id = env.factory.data.items(env.project.id).find((i) => i.issue?.number === bug.number)
+      ?.id as string;
+    await env.factory.reportReproduction(env.repo.get(item(id).builderSessionId as string), {
+      reproduced: false,
+      summary: `Logs in every time with ${SECRET}`,
+      steps: `curl -H "Authorization: Bearer ${SECRET}"`,
+    });
+
+    expect(item(id).reason).toContain("[redacted]");
+    expect(item(id).reason).not.toContain(SECRET);
+    const all = published(id);
+    expect(all).toContain("Logs in every time with");
+    expect(all).not.toContain(SECRET);
+  });
+
+  it("redacts an analysis spec, summary and stop reason before storing and commenting", async () => {
+    env = createFactoryEnv();
+    await enable();
+    const open = (title: string) =>
+      env.gh.openIssue({
+        projectId: env.project.id,
+        title,
+        author: "codeden",
+        labels: ["enhancement"],
+      });
+    const feat = open("Add CSV export");
+    await tick();
+    const id = env.factory.data.items(env.project.id).find((i) => i.issue?.number === feat.number)
+      ?.id as string;
+    await env.factory.submitAnalysis(env.repo.get(item(id).builderSessionId as string), {
+      decision: "implement",
+      summary: `Not there yet, see ${SECRET}`,
+      spec: `An Export button.\nAPI_TOKEN=abc123\n${SECRET}`,
+      acceptanceCriteria: [`The client never logs ${SECRET}`],
+    });
+
+    const stored = JSON.stringify(item(id));
+    expect(stored).toContain("API_TOKEN=[redacted]");
+    expect(stored).toContain("An Export button.");
+    expect(stored).not.toContain(SECRET);
+    expect(stored).not.toContain("abc123");
+    expect(env.gh.comments.map((c) => c.body).join("\n")).not.toContain(SECRET);
+
+    const unclear = open("Add a webhook");
+    await tick();
+    const did = env.factory.data
+      .items(env.project.id)
+      .find((i) => i.issue?.number === unclear.number)?.id as string;
+    await env.factory.submitAnalysis(env.repo.get(item(did).builderSessionId as string), {
+      decision: "needs_info",
+      summary: `Which endpoint? It needs ${SECRET}`,
+    });
+    expect(item(did).reason).toContain("[redacted]");
+    expect(item(did).reason).not.toContain(SECRET);
+    expect(published(did)).not.toContain(SECRET);
+  });
+
   it("redacts a secret a reviewer quotes from its checks, reason and the PR comment", async () => {
     env = createFactoryEnv();
     await enable({ maxReviewRounds: 1 });
