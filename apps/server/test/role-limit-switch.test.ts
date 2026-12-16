@@ -37,6 +37,8 @@ function env(opts: {
   settings?: string[];
   clock?: () => number;
   ready?: () => Promise<string[]>;
+  /** Whether a session update fails now (the runner is away or draining). */
+  failUpdate?: () => boolean;
   continuations?: {
     hold: (sessionId: string, turnId: string) => void;
     takenOver: (sessionId: string, turnId: string) => void;
@@ -49,6 +51,7 @@ function env(opts: {
   const inbox: unknown[] = [];
   const updates: { id: string; req: unknown }[] = [];
   const queued: unknown[] = [];
+  const logs: string[] = [];
   const timers = new Map<number, { fn: () => void; ms: number }>();
   const cleared: unknown[] = [];
   let timerId = 0;
@@ -82,6 +85,7 @@ function env(opts: {
     },
     sessions: {
       update: async (id: string, req: Partial<Session>) => {
+        if (opts.failUpdate?.()) throw new Error("the runner is draining");
         updates.push({ id, req });
         current = { ...current, ...req } as Session;
         return current;
@@ -91,6 +95,7 @@ function env(opts: {
     ...(opts.continuations && { continuations: opts.continuations }),
     ready: opts.ready ?? (async () => ["opencode"]),
     timezone: () => "UTC",
+    log: (message: string) => void logs.push(message),
     now: opts.clock ?? (() => now),
     setTimer: (fn, ms) => {
       const id = timerId++;
@@ -108,6 +113,7 @@ function env(opts: {
     inbox,
     updates,
     queued,
+    logs,
     timers,
     cleared,
     fallBack,
@@ -231,6 +237,69 @@ describe("RoleLimitSwitch", () => {
     await settle();
     expect(e.updates.at(-1)).toEqual({ id: "s1", req: { model: "a", effort: null } });
     expect(e.queued.length).toBe(before + 1);
+  });
+
+  it("catches a failed retry at the limit reset instead of leaving it unhandled", async () => {
+    let clock = now;
+    let fail = false;
+    const rejections: unknown[] = [];
+    const onRejection = (error: unknown) => void rejections.push(error);
+    process.on("unhandledRejection", onRejection);
+    try {
+      const e = env({ clock: () => clock, failUpdate: () => fail });
+      e.switcher.sending(session(), input, "user");
+      e.switcher.onEvents([failed(later(60_000))]);
+      await e.switcher.idle();
+      // b fails as well: every model is limited, so the message waits for a's reset.
+      e.switcher.onEvents([failed(later(120_000))]);
+      await e.switcher.idle();
+      expect(e.timers.size).toBe(1);
+      // The runner is draining when the reset comes: moving the session back to a fails.
+      fail = true;
+      clock = now + 60_001;
+      [...e.timers.values()][0]?.fn();
+      await settle();
+      await settle();
+      expect(rejections).toEqual([]);
+      expect(e.logs.some((line) => line.includes("the runner is draining"))).toBe(true);
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
+  });
+
+  it("catches a failed retry of the re-armed wait too", async () => {
+    let clock = now;
+    let fail = false;
+    let ready = ["opencode"];
+    const rejections: unknown[] = [];
+    const onRejection = (error: unknown) => void rejections.push(error);
+    process.on("unhandledRejection", onRejection);
+    try {
+      const e = env({ clock: () => clock, ready: async () => ready, failUpdate: () => fail });
+      e.switcher.sending(session(), input, "user");
+      e.switcher.onEvents([failed(later(60_000))]);
+      await e.switcher.idle();
+      // b fails as well: every model is limited, so the message waits for a's reset.
+      e.switcher.onEvents([failed(later(120_000))]);
+      await e.switcher.idle();
+      expect(e.timers.size).toBe(1);
+      // No provider is ready yet: the wait is re-armed for a's reset.
+      ready = [];
+      [...e.timers.values()].at(-1)?.fn();
+      await settle();
+      expect([...e.timers.values()].at(-1)?.ms).toBe(60_000);
+      // At the reset the runner is draining: the retry fails.
+      ready = ["opencode"];
+      fail = true;
+      clock = now + 60_001;
+      [...e.timers.values()].at(-1)?.fn();
+      await settle();
+      await settle();
+      expect(rejections).toEqual([]);
+      expect(e.logs.some((line) => line.includes("the runner is draining"))).toBe(true);
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
   });
 
   it("stops waiting for a reset when the session is stopped", async () => {

@@ -426,7 +426,7 @@ export class RoleLimitSwitch {
     this.cancelWaiting(session.id);
     if (!at) return;
     const ms = Math.max(0, Date.parse(at) - now);
-    const timer = this.setTimer(() => void this.retry(session.id), ms);
+    const timer = this.armRetry(session.id, ms);
     this.waiting.set(session.id, { timer, first, at });
   }
 
@@ -458,10 +458,7 @@ export class RoleLimitSwitch {
       // message instead of asking in a loop).
       const at = earliestLimit(limited, now);
       if (!at) return;
-      const timer = this.setTimer(
-        () => void this.retry(sessionId),
-        Math.max(0, Date.parse(at) - now),
-      );
+      const timer = this.armRetry(sessionId, Math.max(0, Date.parse(at) - now));
       this.waiting.set(sessionId, { ...entry, timer, at });
       return;
     }
@@ -486,6 +483,21 @@ export class RoleLimitSwitch {
       first: entry.first,
     });
     if (!created && entry.first) this.deps.sessions.adoptQueued(sessionId, [entry.first]);
+  }
+
+  /**
+   * Arm the retry at a limit reset. It runs outside the switch's work chain (whose catch covers
+   * only the switch itself), so its failure is caught and logged here: an unhandled rejection
+   * would stop the server, and every session with it.
+   */
+  private armRetry(sessionId: string, ms: number): unknown {
+    return this.setTimer(() => {
+      this.retry(sessionId).catch((error) => {
+        this.deps.log?.(
+          `provider switch: retrying session ${sessionId} failed: ${errorMessage(error)}`,
+        );
+      });
+    }, ms);
   }
 
   private cancelWaiting(sessionId: string): void {
