@@ -160,10 +160,14 @@ export async function runAudit(
     if (after) return { ok: false, detail: `${after} after the audit`, pending: true };
     if (res.notFound) return { ok: false, detail: `${cmd} is not installed` };
     if (res.timedOut) return { ok: false, detail: "the audit timed out" };
-    // Redacted before the 300-char cut: half a token no longer matches its format.
-    const tail = redactDetail(
-      `${res.stdout}\n${res.stderr}`.trim().split(/\r?\n/).slice(-3).join(" "),
-    ).slice(0, 300);
+    // Redact the full output first: a private key whose BEGIN line sits above the tail would
+    // otherwise leave its base64 body in the cut. The tail and the 300-char cut come last.
+    const tail = redactDetail(`${res.stdout}\n${res.stderr}`)
+      .trim()
+      .split(/\r?\n/)
+      .slice(-3)
+      .join(" ")
+      .slice(0, 300);
     return res.code === 0
       ? { ok: true, detail: `\`${command}\` passed` }
       : { ok: false, detail: tail || `exit ${res.code}` };

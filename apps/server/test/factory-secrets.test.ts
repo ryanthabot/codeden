@@ -362,6 +362,31 @@ describe("factory secrets", () => {
       "No way to open the palette from the keyboard",
     );
   });
+  it("redacts a PEM key whose BEGIN line is cut away from the audit tail", async () => {
+    env = createFactoryEnv({
+      exec: async (command, args) =>
+        cleanCheckout(command, args) ?? {
+          code: 1,
+          stdout:
+            "-----BEGIN RSA PRIVATE KEY-----\n" +
+            "AAAAAAAAAAAAAAAAAAAA\n" +
+            "MIIEowIBAAKCAQEA1234\n" +
+            "BBBBBBBBBBBBBBBBBBBB",
+          stderr: "",
+          notFound: false,
+          timedOut: false,
+          path: null,
+        },
+    });
+    await enable({ auditCommand: "fake-audit --all", maxFixAttempts: 0 });
+    const it1 = backlogItem();
+    await toVerifying(it1);
+
+    expect(env.execs.map((e) => e.command)).toContain("fake-audit");
+    const all = published(it1.id);
+    expect(all).toContain("Audit failed");
+    expect(all).not.toContain("MIIEowIBAAKCAQEA1234");
+  });
 
   it("redacts a secret a reviewer quotes from its checks, reason and the PR comment", async () => {
     env = createFactoryEnv();
