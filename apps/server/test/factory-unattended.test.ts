@@ -24,6 +24,7 @@ import {
   isUnattended,
   UNATTENDED_ANSWER,
 } from "../src/services/factory/unattended";
+import { INBOX_LIST_LIMIT } from "../src/services/inbox-service";
 import { createFactoryEnv, type FactoryEnv } from "./support/factory-env";
 
 const project = (autonomyMode: Project["autonomyMode"]) => ({ autonomyMode }) as Project;
@@ -392,7 +393,7 @@ describe("decision inbox items", () => {
 
   /**
    * A busy factory's inbox: `n` open filler items, each newer than `after`, so they fill the
-   * inbox list's newest 1000 rows ahead of whatever came before.
+   * inbox list's cap ahead of whatever came before.
    */
   const fillInbox = (env: FactoryEnv, n: number, after: number): void => {
     const projectId = env.project.id;
@@ -422,7 +423,7 @@ describe("decision inbox items", () => {
     }
   };
 
-  it("settles a decision older than the inbox list's newest 1000 items (#270)", async () => {
+  it(`settles a decision older than the inbox list's newest ${INBOX_LIST_LIMIT} items (#270)`, async () => {
     env = createFactoryEnv();
     const { inboxItemId } = env.factory.recordDecision(
       { id: "s1", projectId: env.project.id } as Session,
@@ -433,12 +434,17 @@ describe("decision inbox items", () => {
         needsHuman: false,
       },
     );
-    // A busy factory keeps many newer items: the capped list only sees the newest 1000.
-    fillInbox(env, 1000, Date.now());
-    // The badge counts every open item, not just the newest 1000.
+    // A busy factory keeps many newer items: the capped list only sees the newest ones.
+    fillInbox(env, INBOX_LIST_LIMIT, Date.now());
+    // The premise of the bug: the decision is older than the capped list, so only a sweep
+    // that reads past the cap can see it.
+    expect(env.inbox.list({ projectId: env.project.id }).map((i) => i.id)).not.toContain(
+      inboxItemId,
+    );
+    // The badge counts every open item, not just the newest ones.
     expect(env.inbox.counts()).toMatchObject({
-      open: 1001,
-      byProject: { [env.project.id]: 1001 },
+      open: INBOX_LIST_LIMIT + 1,
+      byProject: { [env.project.id]: INBOX_LIST_LIMIT + 1 },
     });
     const digest = await env.factory.digestNow(env.project.id);
     expect(env.inbox.get(inboxItemId).status).toBe("resolved");

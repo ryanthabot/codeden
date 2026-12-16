@@ -42,9 +42,8 @@ export async function writeDigest(
 ): Promise<FactoryDigest> {
   const all = ctx.store.items(project.id);
   const items = all.filter((i) => localDay(new Date(i.updatedAt)) === day);
-  // The inbox list is capped at its newest 1000 rows: decisions and the waiting list are read
-  // past it, so an older open one is never left out of the digest, its sweep or "Waiting on you"
-  // (#270, #287).
+  // The inbox list is capped: decisions and the waiting list are read past it, so an older
+  // open one is never left out of the digest, its sweep or "Waiting on you" (#270, #287).
   const openDecisions = inbox.listAll({
     projectId: project.id,
     idPrefix: DECISION_INBOX_PREFIX,

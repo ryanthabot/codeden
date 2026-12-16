@@ -33,6 +33,9 @@ export type Responder = (
   response: RuntimeResponse,
 ) => Promise<void>;
 
+/** The inbox API's list cap: the newest rows it returns, so a huge inbox stays cheap to render. */
+export const INBOX_LIST_LIMIT = 1000;
+
 /** The inbox (§11.1): everything waiting on the user. */
 export class InboxService {
   constructor(
@@ -42,13 +45,14 @@ export class InboxService {
   ) {}
 
   list(query: ListInboxQuery = {}): InboxItem[] {
-    return this.newest(matching(query), 1000);
+    return this.newest(matching(query), INBOX_LIST_LIMIT);
   }
 
   /**
-   * Everything `query` matches, newest first: like `list` but without the inbox's 1000-row cap.
-   * For the server's own sweeps that must see every matching item (the digest's decisions,
-   * #270), not the inbox API, whose cap keeps a huge inbox cheap to render.
+   * Everything `query` matches, newest first: like `list` but without the inbox's
+   * {@link INBOX_LIST_LIMIT} cap. For the server's own sweeps that must see every matching item
+   * (the digest's decisions, #270), not the inbox API, whose cap keeps a huge inbox cheap to
+   * render.
    */
   listAll(query: InboxQuery = {}): InboxItem[] {
     return this.newest(matching(query), null);
