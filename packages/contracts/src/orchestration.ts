@@ -262,7 +262,8 @@ export const ProviderSwitchData = z.object({
   /**
    * - `usage_limit`: `from` hit its usage limit and the role moved to `to`.
    * - `provider_unavailable`: `from`'s endpoint was unavailable and the role moved to `to`.
-   * - `limit_reset`: the limit of `to` has reset and the role moved back to it from `from`.
+   * - `limit_reset`: the limit of `to` has reset and the role moved back to it from `from`
+   *   (or, with `cause: "provider_unavailable"`, its endpoint is tried again after a skip).
    * - `no_fallback`: `from` hit its usage limit (or its endpoint was unavailable, `cause`) and
    *   no other provider could take over (`to` null).
    * - `model_removed`: `fromModel` is no longer offered by its provider, so it was skipped.
@@ -283,8 +284,9 @@ export const ProviderSwitchData = z.object({
   /** When the usage limit resets, if the provider said. */
   retryAt: Timestamp.nullable(),
   /**
-   * For `no_fallback`: why `from` could not run, when it wasn't a usage limit. Absent: a usage
-   * limit (older notices too).
+   * Why `from` could not run, when it wasn't a usage limit: for `no_fallback`, and for
+   * `limit_reset` (the endpoint that was unavailable is tried again). Absent: a usage limit
+   * (older notices too).
    */
   cause: z.enum(["usage_limit", "provider_unavailable"]).optional(),
 });

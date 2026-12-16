@@ -28,6 +28,7 @@ import {
   type ModelTarget,
   pickTarget,
   type RoleFallback,
+  type RoleFallbackCause,
   roleName,
   sameTarget,
   switchText,
@@ -374,6 +375,7 @@ export class RoleLimitSwitch {
       current,
       unavailable ? new Date(now + UNAVAILABLE_SKIP_MS).toISOString() : hit.retryAt,
       now,
+      unavailable ? "provider_unavailable" : "usage_limit",
     );
     this.noticeRemoved(session, hit.at);
     const providers = this.deps.runner.providers();
@@ -772,9 +774,9 @@ export class RoleLimitSwitch {
    * A role's session was replaced (`RoleSessions.onMoved`): tell the user when it was a switch
    * at a usage limit, or the way back after its reset. A move by setting or a fresh start is the
    * user's own doing and needs no notice. A reset that changed only the model happens on the
-   * same session (`from.id === to.id`).
+   * same session (`from.id === to.id`). `cause` is why the role left home, for a move back.
    */
-  moved(from: Session, to: Session, why: ReplaceReason): void {
+  moved(from: Session, to: Session, why: ReplaceReason, cause?: RoleFallbackCause): void {
     if (why !== "limit" && why !== "reset") return;
     if (sameTarget(from, to)) return;
     // The switch under way is the session's oldest pending limit (they run in arrival order).
@@ -786,6 +788,10 @@ export class RoleLimitSwitch {
       to: to.provider,
       toModel: to.model,
       retryAt: why === "limit" ? (hit?.retryAt ?? null) : null,
+      // A move back says why the role had left: a reset time is only known for a limit.
+      ...(why === "reset" && cause === "provider_unavailable"
+        ? { cause: "provider_unavailable" as const }
+        : {}),
     };
     const fallback = this.deps.repo.find(from.id)?.startMeta?.fallback;
     const home = fallback

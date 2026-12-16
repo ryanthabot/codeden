@@ -138,9 +138,9 @@ export class OrchestrationService {
       // limit, or its owner is told what to fix.
       onStartFailed: (session) => this.limits.startFailed(session),
       // An `ask_pm` whose question moved with the queue gets its answer from the new session.
-      onMoved: (from, to, why) => {
+      onMoved: (from, to, why, cause) => {
         this.asks.retarget(from.id, to.id);
-        this.limits.moved(from, to, why);
+        this.limits.moved(from, to, why, cause);
       },
     });
     this.limits = new RoleLimitSwitch({

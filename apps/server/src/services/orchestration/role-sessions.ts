@@ -17,7 +17,7 @@ import type { RunnerPort } from "../runner-port";
 import { assertProjectActive } from "../sessions/archived-project";
 import type { SessionRepo, StoredStartMeta } from "../sessions/repo";
 import type { SessionService } from "../sessions/session-service";
-import { limitReset, type RoleFallback } from "./role-fallback";
+import { limitReset, type RoleFallback, type RoleFallbackCause } from "./role-fallback";
 import { freshRefusal, isOpenRequest } from "./role-fresh";
 import { allRoleSessionIds, findRoleSession, roleSessionRefs } from "./role-queries";
 
@@ -25,8 +25,9 @@ export type OrchestrationRole = "orchestrator" | "pm";
 
 /**
  * Why a role's session is replaced: its provider setting moved, a person started fresh, its
- * provider hit its usage limit (`limit`), that limit has reset and the role goes back, or its
- * start failed on that provider (`failed`) and it moves to another one.
+ * provider hit its usage limit (`limit`), that limit has reset (or an unavailable endpoint's
+ * skip passed) and the role goes back, or its start failed on that provider (`failed`) and it
+ * moves to another one.
  */
 export type ReplaceReason = "moved" | "fresh" | "limit" | "reset" | "failed";
 
@@ -50,6 +51,8 @@ type Replacement = {
    * retirement it crossed is put back.
    */
   alive?: () => boolean;
+  /** For a reset: why the role left home, so the move-back notice says what actually happened. */
+  cause?: RoleFallbackCause;
 } & Partial<FallbackPlan>;
 
 const MOVED: Replacement = { why: "moved" };
@@ -103,7 +106,7 @@ export class RoleSessions {
       /** The home runner: its providers are the ones a role can move to. */
       runner: Pick<RunnerPort, "isConnected" | "providers">;
       /** A role's retired session was replaced by a new one (which took over its queue). */
-      onMoved?: (from: Session, to: Session, why: ReplaceReason) => void;
+      onMoved?: (from: Session, to: Session, why: ReplaceReason, cause?: RoleFallbackCause) => void;
       /**
        * A role session whose start failed (it never ran a turn): the next use asks for a way to
        * move it to another ready provider, or to tell its owner what to fix. Returns the role's
@@ -187,7 +190,7 @@ export class RoleSessions {
 
   /**
    * How the session is to be replaced now, or null while it stays: its role's setting moved, or
-   * it runs on a fallback whose limit has reset (back to the target it left, if the runner still
+   * it runs on a fallback whose time is over (back to the target it left, if the runner still
    * has it, else as settings say). Never while a turn is under way.
    */
   private retirement(session: Session): Replacement | null {
@@ -204,13 +207,14 @@ export class RoleSessions {
     if (!fallback || !this.deps.runner.isConnected()) return null;
     if (!limitReset(fallback, this.deps.now?.() ?? Date.now())) return null;
     const model = fallback.homeModel ?? null;
+    const cause = fallback.cause;
     // Back on the provider it never left: only its model changes, in place (its history stays).
     if (fallback.home === session.provider) {
       return model !== (session.model ?? null)
-        ? { why: "reset", provider: fallback.home, model }
+        ? { why: "reset", provider: fallback.home, model, cause }
         : null;
     }
-    return { why: "reset", provider: fallback.home, model };
+    return { why: "reset", provider: fallback.home, model, cause };
   }
 
   /**
@@ -261,7 +265,7 @@ export class RoleSessions {
         ...(meta ?? EMPTY_META),
         fallback: null,
       }));
-      this.deps.onMoved?.(existing, updated, given.why);
+      this.deps.onMoved?.(existing, updated, given.why, given.cause);
       return updated;
     }
     const key = keyOf(role, projectId);
@@ -309,7 +313,7 @@ export class RoleSessions {
     }
     this.deps.sessions.adoptQueued(created.id, [...(plan.first ? [plan.first] : []), ...queued]);
     this.retired.delete(key);
-    if (replaced) this.deps.onMoved?.(replaced.session, created, plan.why);
+    if (replaced) this.deps.onMoved?.(replaced.session, created, plan.why, plan.cause);
     return created;
   }
 
