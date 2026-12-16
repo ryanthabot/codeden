@@ -647,6 +647,16 @@ export class SessionService {
   }
 
   /**
+   * Open a session a retirement stopped again, and deliver what is queued for it: an abandoned
+   * change put its messages back, and nothing else would start it (a Stop or a new message
+   * leaves no retry behind). A session whose turn runs again is left alone.
+   */
+  reopen(id: string): void {
+    this.deps.repo.update(id, (s) => (s.status === "stopped" ? { ...s, status: "idle" } : s));
+    this.flushIfSettled(id);
+  }
+
+  /**
    * Queue messages taken from another session (`stopKeepingQueue`) for this one, in their
    * order and each with its sender. They are delivered like any queued message.
    */

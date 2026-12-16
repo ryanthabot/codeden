@@ -114,6 +114,8 @@ function setup() {
       return [waiting];
     },
     restoreQueued: (messages: QueuedMessage[]) => void restored.push(...messages),
+    // The restored session is opened again so its queue is delivered (issue #134).
+    reopen: () => {},
     adoptQueued: (id: string, messages: unknown[]) => void adopted.push({ id, messages }),
     update: async (id: string, req: Partial<Session>) => repo.update(id, (s) => ({ ...s, ...req })),
     start: async (request: { provider?: string; model?: string }) => {

@@ -262,8 +262,8 @@ export class RoleSessions {
     const queued = existing ? await this.retire(existing, given.why) : [];
     if (existing) this.retired.set(key, { session: existing, plan: given });
     if (!alive()) {
-      // Abandoned while the session was retired: the role keeps it, and the automatic retry
-      // continues the failed turn there.
+      // Abandoned while the session was retired: the role keeps it, and its queue goes back
+      // and is delivered (a Stop or a new message leaves no retry to continue the turn).
       this.restore(existing, queued, key);
       return undefined;
     }
@@ -276,9 +276,7 @@ export class RoleSessions {
       created = await this.create(role, projectId, plan);
     } catch (error) {
       if (existing && (queued.length > 0 || given.why === "fresh" || given.why === "limit")) {
-        this.deps.repo.update(existing.id, (s) => ({ ...s, archivedAt: null }));
-        this.deps.sessions.restoreQueued(queued);
-        this.retired.delete(key);
+        this.restore(existing, queued, key);
       }
       throw error;
     }
@@ -296,14 +294,16 @@ export class RoleSessions {
   }
 
   /**
-   * Undo a retirement an abandoned change no longer wants: the old session is the role's again
-   * and its queued messages go back. It was stopped; the next message resumes it.
+   * Undo a retirement an abandoned change no longer wants: the old session is the role's again,
+   * and its queued messages go back and are delivered. It was stopped, so it is opened again:
+   * nothing else would start it.
    */
   private restore(existing: Session | undefined, queued: QueuedMessage[], key: string): void {
     if (existing) {
       this.deps.repo.update(existing.id, (s) => (s.archivedAt ? { ...s, archivedAt: null } : s));
     }
     this.deps.sessions.restoreQueued(queued);
+    if (existing) this.deps.sessions.reopen(existing.id);
     this.retired.delete(key);
   }
 
