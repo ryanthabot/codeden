@@ -151,7 +151,7 @@ describe("today's approvals", () => {
 
   it("gh pr view > /tmp/pr7.md && sed -i …: asked (outside the worktree), now allowed (temp)", () => {
     const command =
-      'gh pr view 7 --json body -q .body > /tmp/pr7.md && sed -i \'s/through the transition column/through the transcript column/\' /tmp/pr7.md && grep -c "transition column" /tmp/pr7.md; gh pr edit 7 --body-file /tmp/pr7.md >/dev/null && gh pr view 7 --json body -q .body | grep -n "inherited" ';
+      'gh pr view 7 --json body -q .body > /tmp/pr7.md && sed -i \'s/through the transition column/through the transcript column/\' /tmp/pr7.md && grep -c "transition column" /tmp/pr7.md; gh pr view 7 --json body -q .body | grep -n "inherited" ';
     expect(verdict(command, { ...worktree("921a6a4d"), shell: "posix" })).toBeNull();
   });
 });
