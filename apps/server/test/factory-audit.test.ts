@@ -1,0 +1,79 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { runTool } from "../src/services/exec";
+import type { FactoryContext } from "../src/services/factory/context";
+import { runAudit } from "../src/services/factory/outcomes";
+import { removeTree } from "./support/remove-tree";
+
+/**
+ * The local audit runs in the builder's worktree. Like the remote audit (`auditCommand`,
+ * `runner-audit.ts`), its result only counts for the PR head: the worktree must be checked out
+ * there and clean before and after the scan, or a pass would certify code the PR doesn't contain.
+ */
+describe("the local audit certifies only the PR head", () => {
+  const dirs: string[] = [];
+  afterEach(async () => {
+    for (const dir of dirs.splice(0)) await removeTree(dir);
+  });
+
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+
+  function repo(): string {
+    const dir = mkdtempSync(join(tmpdir(), "coden-audit-"));
+    dirs.push(dir);
+    execFileSync("git", ["init", "-q", dir]);
+    git(dir, "config", "user.email", "factory@example.test");
+    git(dir, "config", "user.name", "Factory");
+    writeFileSync(join(dir, "src.ts"), "export const a = 1;\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "first");
+    return dir;
+  }
+
+  const ctx = { exec: runTool } as unknown as FactoryContext;
+  const head = (dir: string) => git(dir, "rev-parse", "HEAD");
+  const audit = (dir: string, at: string, command = "git rev-parse --verify HEAD") =>
+    runAudit(ctx, command, dir, at);
+
+  it("passes when the worktree is clean at the PR head", async () => {
+    const dir = repo();
+    const result = await audit(dir, head(dir));
+    expect(result).toMatchObject({ ok: true });
+    expect(result.pending).toBeUndefined();
+  });
+
+  it("records nothing when the worktree is not the PR head", async () => {
+    const dir = repo();
+    const pr = head(dir);
+    writeFileSync(join(dir, "src.ts"), "export const a = 2;\n");
+    git(dir, "commit", "-qam", "second");
+    const result = await audit(dir, pr);
+    expect(result).toMatchObject({ ok: false, pending: true });
+    expect(result.detail).toMatch(/not the PR head/i);
+  });
+
+  it("records nothing when the worktree is dirty", async () => {
+    const dir = repo();
+    writeFileSync(join(dir, "src.ts"), "export const a = 3;\n");
+    const result = await audit(dir, head(dir));
+    expect(result).toMatchObject({ ok: false, pending: true });
+    expect(result.detail).toMatch(/uncommitted changes/i);
+  });
+
+  it("records nothing when the audit changes the worktree", async () => {
+    const dir = repo();
+    writeFileSync(
+      join(dir, "audit.mjs"),
+      "import { writeFileSync } from 'node:fs';\nwriteFileSync('src.ts', 'changed by the audit');\n",
+    );
+    git(dir, "add", "audit.mjs");
+    git(dir, "commit", "-qm", "the audit script");
+    const result = await audit(dir, head(dir), "node audit.mjs");
+    expect(result).toMatchObject({ ok: false, pending: true });
+    expect(result.detail).toMatch(/after the audit/i);
+  });
+});

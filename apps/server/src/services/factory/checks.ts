@@ -52,8 +52,11 @@ export interface CheckInputs {
   evidence: boolean | null;
   /** Test output attached with `attach_evidence`; null when not looked up. */
   testOutput: boolean | null;
-  /** Result of the configured audit command; null while not run (or not configured). */
-  audit: { ok: boolean; detail: string } | null;
+  /**
+   * Result of the configured audit command; null while not run (or not configured). `pending`
+   * says why it couldn't run: the worktree is not the PR head, or not clean.
+   */
+  audit: { ok: boolean; detail: string; pending?: boolean } | null;
   auditConfigured: boolean;
   /**
    * True once CI had its time to start on this head commit (measured from when the factory
@@ -310,20 +313,24 @@ export function evaluateChecks(i: CheckInputs): { checks: MergeCheck[]; outcome:
     );
 
   const concerns = (i.review?.security.concerns ?? []).map(redactDetail);
-  if (i.auditConfigured && i.audit && !i.audit.ok)
-    set("security", "fail", `Audit failed: ${redactDetail(i.audit.detail)}`);
+  const audit = i.auditConfigured ? i.audit : null;
+  const auditPending = i.auditConfigured && (!audit || audit.pending);
+  if (audit && !audit.ok && !audit.pending)
+    set("security", "fail", `Audit failed: ${redactDetail(audit.detail)}`);
   else if (concerns.length > 0) set("security", "fail", `Reviewer: ${concerns.join("; ")}`);
-  else if (!reviewed && !(i.auditConfigured && !i.audit)) {
+  else if (!reviewed && !auditPending) {
     const why = i.reviewOff
       ? `${REVIEW_OFF_DETAIL}: no reviewer security pass`
       : "Docs-only change";
     set("security", "pass", i.auditConfigured ? `Audit clean; ${lowerFirst(why)}` : why);
-  } else if ((i.auditConfigured && !i.audit) || !i.review)
+  } else if (auditPending || !i.review)
     set(
       "security",
       "pending",
-      i.auditConfigured && !i.audit
-        ? "Audit not run yet"
+      auditPending
+        ? audit?.pending
+          ? `Audit not run yet: ${redactDetail(audit.detail)}`
+          : "Audit not run yet"
         : "Waiting for the reviewer's security pass",
     );
   else

@@ -65,18 +65,36 @@ function backlogItem(title = "Add a counter"): FactoryItem {
   });
 }
 
+/** The head of the PR `toVerifying` opened, which the local audit's checkout reads must match. */
+let prHead = "";
+
 /** Build an item until its PR is in verification (its checks run on the way). */
 async function toVerifying(it: FactoryItem) {
   await tick();
   const sessionId = item(it.id).builderSessionId as string;
-  env.gh.openPr({
+  const pr = env.gh.openPr({
     sessionId,
     title: it.title,
     files: ["src/counter.ts", "test/counter.test.ts"],
   });
+  prHead = pr.headSha ?? "";
   await env.setStatus(sessionId, "idle");
   await tick();
   return item(it.id);
+}
+
+/** The local audit's checkout reads for a clean worktree at the PR head, or null for others. */
+function cleanCheckout(command: string, args: string[]) {
+  if (command !== "git") return null;
+  const result = {
+    code: 0,
+    stdout: args[0] === "rev-parse" ? `${prHead}\n` : "",
+    stderr: "",
+    notFound: false,
+    timedOut: false,
+    path: null,
+  };
+  return args[0] === "rev-parse" || args[0] === "status" ? result : null;
 }
 
 /** Every public and recorded text of the item: comments, reason, checks and PM notices. */
@@ -92,14 +110,15 @@ function published(id: string): string {
 describe("factory secrets", () => {
   it("redacts a secret the audit prints from its detail and the PR comment", async () => {
     env = createFactoryEnv({
-      exec: async () => ({
-        code: 1,
-        stdout: `GITHUB_TOKEN=${SECRET}`,
-        stderr: "",
-        notFound: false,
-        timedOut: false,
-        path: null,
-      }),
+      exec: async (command, args) =>
+        cleanCheckout(command, args) ?? {
+          code: 1,
+          stdout: `GITHUB_TOKEN=${SECRET}`,
+          stderr: "",
+          notFound: false,
+          timedOut: false,
+          path: null,
+        },
     });
     await enable({ auditCommand: "fake-audit --all", maxFixAttempts: 0 });
     const it1 = backlogItem();

@@ -137,16 +137,27 @@ export function markStuck(
   return next;
 }
 
-/** Run the project's audit command (security/dependency scan) in the builder's worktree. */
+/**
+ * Run the project's audit command (security/dependency scan) in the builder's worktree. Like
+ * the remote audit (`auditCommand`, `runner-audit.ts`), a result only counts for the PR head:
+ * the worktree must be checked out at `head` and clean before and after the scan. When it isn't,
+ * nothing is recorded (`pending`) and the security check says why.
+ */
 export async function runAudit(
   ctx: FactoryContext,
   command: string,
   cwd: string,
-): Promise<{ ok: boolean; detail: string }> {
+  head: string,
+): Promise<{ ok: boolean; detail: string; pending?: boolean }> {
   const [cmd, ...args] = command.split(/\s+/).filter(Boolean);
   if (!cmd) return { ok: true, detail: "no audit command" };
+  if (!head) return { ok: false, detail: "the PR head is unknown", pending: true };
+  const before = await checkoutState(ctx, cwd, head);
+  if (before) return { ok: false, detail: before, pending: true };
   try {
     const res = await ctx.exec(cmd, args, { cwd, timeoutMs: AUDIT_TIMEOUT_MS });
+    const after = await checkoutState(ctx, cwd, head);
+    if (after) return { ok: false, detail: `${after} after the audit`, pending: true };
     if (res.notFound) return { ok: false, detail: `${cmd} is not installed` };
     if (res.timedOut) return { ok: false, detail: "the audit timed out" };
     // Redacted before the 300-char cut: half a token no longer matches its format.
@@ -159,4 +170,26 @@ export async function runAudit(
   } catch (error) {
     return { ok: false, detail: errorMessage(error) };
   }
+}
+
+/**
+ * Why the worktree can't certify `head`: it isn't checked out there, or it has uncommitted
+ * changes. The same reading as the remote guard (`auditCommand`), run before and after the scan.
+ */
+async function checkoutState(
+  ctx: FactoryContext,
+  cwd: string,
+  head: string,
+): Promise<string | null> {
+  const rev = await ctx.exec("git", ["rev-parse", "--verify", "HEAD"], { cwd });
+  if (rev.notFound) return "git is not installed, so the audit can't be tied to the PR head";
+  const actual = rev.stdout.trim();
+  if (rev.code !== 0 || !actual) return "The builder's worktree is not a git checkout";
+  if (actual !== head)
+    return `The builder's worktree is at ${actual.slice(0, 12)}, not the PR head ${head.slice(0, 12)}`;
+  const status = await ctx.exec("git", ["status", "--porcelain", "--untracked-files=normal"], {
+    cwd,
+  });
+  if (status.code !== 0) return "The builder's worktree state could not be read";
+  return status.stdout.trim() ? "The builder's worktree has uncommitted changes" : null;
 }
