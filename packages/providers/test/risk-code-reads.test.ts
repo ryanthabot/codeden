@@ -127,7 +127,7 @@ describe("files an interpreter's code reads", () => {
       `node -e "require('child_process').execSync('cat .env')"`,
       "python - <<'EOF'\nprint(open('.env').read())\nEOF",
     ]) {
-      expect(levels(command), command).toBe("auto/-");
+      expect(levels(command), command).toBe("auto/full");
     }
   });
 

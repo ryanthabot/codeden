@@ -14,6 +14,8 @@ interface Pending {
   item: Request;
   review: AnswerReview | undefined;
   resolve: (response: RuntimeResponse) => void;
+  /** Answered to every caller that asked for the same request. */
+  promise: Promise<RuntimeResponse>;
 }
 
 /** How the asker takes a response, when it has rules of its own (an MCP server's form). */
@@ -41,27 +43,35 @@ export class ApprovalBroker {
     return this.pending.size;
   }
 
-  /** Open a request and wait for its response. Resolves `{ kind: "cancel" }` if aborted. */
+  /**
+   * Open a request and wait for its response. Resolves `{ kind: "cancel" }` if aborted. The same
+   * request id asked again (a provider that sends it twice) gets the open request's answer
+   * instead of a second card.
+   */
   request(
     ctx: ItemCtx,
     item: Request,
     signal?: AbortSignal,
     review?: AnswerReview,
   ): Promise<RuntimeResponse> {
-    return new Promise((resolve) => {
-      const finish = (response: RuntimeResponse) => {
+    const open = this.pending.get(item.requestId);
+    if (open) return open.promise;
+    let finish: (response: RuntimeResponse) => void = () => {};
+    const promise = new Promise<RuntimeResponse>((resolve) => {
+      finish = (response: RuntimeResponse) => {
         if (!this.pending.delete(item.requestId)) return;
         signal?.removeEventListener("abort", onAbort);
         const declined = response.kind === "answer" && review?.declines?.(response) === true;
         this.emit({ type: "item.completed", ...ctx, item: completed(item, response, declined) });
         resolve(response);
       };
-      const onAbort = () => finish({ kind: "cancel" });
-      this.pending.set(item.requestId, { ctx, item, review, resolve: finish });
-      this.emit({ type: "item.started", ...ctx, item });
-      if (signal?.aborted) onAbort();
-      else signal?.addEventListener("abort", onAbort, { once: true });
     });
+    const onAbort = () => finish({ kind: "cancel" });
+    this.pending.set(item.requestId, { ctx, item, review, resolve: finish, promise });
+    this.emit({ type: "item.started", ...ctx, item });
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+    return promise;
   }
 
   /**

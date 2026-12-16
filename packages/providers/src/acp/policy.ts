@@ -1,5 +1,5 @@
 import type { ApprovalAction, AutonomyLevel, SessionOptions } from "@codeden/contracts";
-import { asksAtEveryLevel, mostSevere, touchesCodeden } from "../policy/assessment";
+import { asksAtFull, mostSevere, touchesCodeden } from "../policy/assessment";
 import { readOnlyCommandDenial } from "../policy/read-only";
 import {
   classifyCommand,
@@ -53,7 +53,8 @@ export const WRITE_KINDS = new Set(["edit", "delete", "move"]);
  * - read_only (or a read-only role) -> edits refused, commands only when read-only
  * - supervised -> every edit and command goes to the user, plus anything risky
  * - auto       -> only risky calls go to the user
- * - full       -> only writes outside the worktree go to the user
+ * - full       -> only the truly dangerous set goes to the user: writes outside the worktree,
+ *                 secrets, destructive git, downloaded code and external actions
  * While planning, edits and writing commands are refused at every level. Tools of CodeDen's
  * own (trusted) MCP servers never ask; other MCP and unknown tools ask under supervised and
  * are refused for read-only sessions.
@@ -215,8 +216,8 @@ export class AcpPolicy {
       return ALLOW;
     }
     if (!risk.risky) return ALLOW;
-    const always = alwaysRisky || asksAtEveryLevel(risk);
-    if (this.autonomy === "full" && risk.action !== "outside_worktree" && !always) return ALLOW;
+    const always = alwaysRisky || asksAtFull(risk);
+    if (this.autonomy === "full" && !always) return ALLOW;
     return { kind: "ask", action: risk.action, reason: risk.reason };
   }
 

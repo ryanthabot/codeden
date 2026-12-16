@@ -104,10 +104,11 @@ describe("Codex requests under CodeDen's policy (§11.2)", () => {
     expect(asked).toBe(true);
   });
 
-  it("under Full asks only for writes outside the worktree", async () => {
-    for (const cmd of ["git push --force origin main", "cat .env", "npm i -g x"]) {
-      expect((await decide(command(cmd), "full")).asked, cmd).toBe(false);
+  it("under Full asks for writes outside the worktree and the dangerous set", async () => {
+    for (const cmd of ["git push --force origin main", "cat .env"]) {
+      expect((await decide(command(cmd), "full")).asked, cmd).toBe(true);
     }
+    expect((await decide(command("npm i -g x"), "full")).asked).toBe(false);
     expect((await decide(command("rm -rf /home/me/projects"), "full")).asked).toBe(true);
   });
 

@@ -25,6 +25,33 @@ const decisionLabel: Record<ApprovalDecision, string> = {
   deny: "Denied",
 };
 
+/** What approving the request does, in one plain line. */
+const happens: Record<ItemOf<"approval_request">["action"], string> = {
+  command: "The command runs with your permissions.",
+  file_change: "The files it names are created or changed.",
+  outside_worktree: "It reads or changes something outside your worktree.",
+  network: "It contacts the address and may download or send data.",
+  git_destructive: "Git history or refs change (a force push, a branch delete).",
+  secrets: "A credentials file is read and its contents reach the agent.",
+  tool: "The tool runs with the arguments shown.",
+  plan: "The agent stops planning and starts implementing.",
+  other: "The action shown runs.",
+};
+
+/** Whether the request can be taken back, in one plain line. */
+const undo: Record<ItemOf<"approval_request">["action"], string> = {
+  command: "Not always: whatever it deletes or overwrites is gone.",
+  file_change:
+    "Usually: edits in a git worktree can be reverted; files outside one may not be tracked.",
+  outside_worktree: "Not always: changes outside the worktree aren't tracked by git.",
+  network: "Not always: a download can be deleted, but what was sent can't be recalled.",
+  git_destructive: "Not always: a force push or branch delete can drop commits.",
+  secrets: "No: a secret that was read can't be unread. Rotate it if it leaked.",
+  tool: "Not always: it depends on what the tool does.",
+  plan: "Yes: you can keep planning instead, with a note.",
+  other: "Not always.",
+};
+
 /**
  * An approval the agent is waiting on (§11.2), answerable inline. Plan approvals (plan mode)
  * get their own card; `plan` is the plan they approve, for views without the plan card.
@@ -93,7 +120,22 @@ function ActionApprovalCard({
       </div>
       <div className="space-y-3 p-4 pt-2 wrap-anywhere sm:px-5 sm:pb-5">
         <p className="text-base font-semibold tracking-tight">{item.title}</p>
-        {item.reason && <p className="text-sm leading-relaxed text-foreground/85">{item.reason}</p>}
+        <dl className="space-y-1.5 rounded-lg border border-border/70 bg-surface/50 px-3 py-2 text-[12px] leading-relaxed">
+          <div>
+            <dt className="inline font-medium text-foreground/80">What happens: </dt>
+            <dd className="inline text-muted-foreground">{happens[item.action]}</dd>
+          </div>
+          <div>
+            <dt className="inline font-medium text-foreground/80">What could go wrong: </dt>
+            <dd className="inline text-muted-foreground">
+              {item.reason ?? "It depends on what the action does."}
+            </dd>
+          </div>
+          <div>
+            <dt className="inline font-medium text-foreground/80">Can it be undone: </dt>
+            <dd className="inline text-muted-foreground">{undo[item.action]}</dd>
+          </div>
+        </dl>
         {item.command && (
           <pre className="max-h-48 overflow-auto whitespace-pre-wrap wrap-anywhere rounded-lg border border-border bg-surface px-3 py-2 font-mono text-[12px] text-foreground/90 scroll-thin">
             <span className="text-primary/80 select-none">$ </span>

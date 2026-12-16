@@ -144,7 +144,7 @@ describe("PowerShell's other forms", () => {
       ],
       ps,
     );
-    asksAtAuto(["[IO.File]::ReadAllText('.env')"], ps);
+    asksAtBoth(["[IO.File]::ReadAllText('.env')"], ps);
     neverAsks(
       [
         "powershell -NoProfile -File scripts\\build.ps1",

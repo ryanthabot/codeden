@@ -49,8 +49,8 @@ export interface RiskContext extends PathContext {
 /**
  * Classify a file write/edit. The worktree, extra roots and OS temp are fine, secrets files in
  * the worktree included: writing one (`cp .env.example .env`) reads nothing. A secrets file in
- * temp counts as outside the worktree, so Full autonomy (which only asks for writes outside the
- * worktree) still asks for it. CodeDen's own home (its credential files, and anything else
+ * temp counts as outside the worktree, so Full autonomy (which still asks for the dangerous set)
+ * still asks for it. CodeDen's own home (its credential files, and anything else
  * outside the session's own worktree there) and agents' own allow-lists (`./agent-permissions`)
  * ask at every level. CodeDen's project config (`./project-config`) asks at Auto. On Windows a
  * PowerShell drive's item (`HKCU:\…`, `Cert:\…`, or a relative path after a `cd` there) is never
