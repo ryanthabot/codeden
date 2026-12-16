@@ -73,6 +73,49 @@ describe("a held issue's failed item (#200)", () => {
     expect(res.draining).toBe(false);
   });
 
+  it("doesn't count against the work-in-progress limit (#239)", async () => {
+    env = createFactoryEnv();
+    await enable();
+    const issue = env.gh.openIssue({
+      projectId: env.project.id,
+      title: "Held work",
+      author: "codeden",
+    });
+    const created = backlogItem("Held work", issue.number);
+    await tick();
+    const builder = item(created.id).builderSessionId as string;
+    env.gh.openPr({ sessionId: builder, title: "Held work", files: ["src/a.ts"] });
+    await env.setStatus(builder, "idle");
+    await tick();
+    // Its PR is open and linked to the item before it fails.
+    expect(item(created.id).stage).toBe("verifying");
+    expect(item(created.id).pr).not.toBeNull();
+    env.factory.data.updateItem(created.id, (i) => ({
+      ...i,
+      stage: "failed",
+      failureKind: "infrastructure",
+      reason: "The builder session failed: the runner went away",
+      finishedAt: new Date().toISOString(),
+    }));
+    await env.factory.hold(env.project.id, { issueNumber: issue.number, reason: "parked" }, "user");
+    // The smallest limit: one open PR that counts would hold the factory.
+    const loop = env.factory.data.loopOrNew(env.project.id, env.now());
+    env.factory.data.saveLoop({ ...loop, tuning: { ...loop.tuning, maxOpenPrs: 1 } });
+    const wip = (await env.factory.status(env.project.id)).wip;
+    expect(wip.openPrs).toBe(0);
+    expect(wip.holding).toBe(false);
+    // So new builds from the queue still start.
+    const next = backlogItem("Next work", 4);
+    await tick();
+    expect(item(next.id).stage).toBe("building");
+    // Released, it is the loop's work again and counts.
+    await env.factory.release(env.project.id, { issueNumber: issue.number }, "user");
+    expect((await env.factory.status(env.project.id)).wip).toMatchObject({
+      openPrs: 1,
+      holding: true,
+    });
+  });
+
   it("an unheld one still recovers", async () => {
     const { id } = await failedItem();
     await tick();
