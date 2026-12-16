@@ -45,6 +45,16 @@ describe("CI workflows", () => {
     expect(curlPipes(line)).toEqual([]);
   });
 
+  // The sync merges without a person, so it must run the packed CLI check CI runs, from the
+  // same script: an inline copy in either workflow could drift from the other.
+  it("runs the packed CLI check in CI and in the upstream sync", () => {
+    for (const name of ["ci.yml", "upstream-sync.yml"]) {
+      expect(readFileSync(join(WORKFLOWS, name), "utf8"), name).toContain(
+        "scripts/check-packed-cli.sh",
+      );
+    }
+  });
+
   it("never pipe curl's output into another command", () => {
     const found = readdirSync(WORKFLOWS)
       .filter((name) => /\.ya?ml$/.test(name))

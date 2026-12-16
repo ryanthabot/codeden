@@ -80,6 +80,7 @@ describe("upstream sync", () => {
     expect(readFileSync(join(world.work, "upstream.txt"), "utf8")).toBe("official\n");
     expect(readFileSync(join(world.work, "ours.txt"), "utf8")).toBe("ours\n");
     expect(result.prBody).toContain("add the official file");
+    expect(result.prBody).toContain("bash scripts/check-packed-cli.sh");
     expect(result.prBody).toContain("### What was not checked");
   });
 

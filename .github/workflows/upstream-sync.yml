@@ -19,8 +19,10 @@ name: Sync official main
 #
 # Why the checks run here: a pull request opened with GITHUB_TOKEN does not start ci.yml
 # (GitHub's recursion guard), so it would have no checks at all. This workflow runs the same
-# core checks itself on the merge result and merges the pull request with a merge commit only
-# after they pass - never unchecked, and never counting "no required checks" as green. The
+# core checks itself on the merge result, plus the packed CLI install and start check from
+# ci.yml's package job (scripts/check-packed-cli.sh, shared so the two cannot drift), and
+# merges the pull request with a merge commit only after they pass - never unchecked, and
+# never counting "no required checks" as green. The
 # repository has auto-merge disabled, so `gh pr merge --auto` would fail; the merge is a
 # direct `gh pr merge --merge` after the checks.
 
@@ -106,6 +108,12 @@ jobs:
       - name: Build
         if: steps.merge.outputs.status == 'merged'
         run: pnpm build
+
+      # The same packed CLI install and start check as ci.yml's package job, from one shared
+      # script: a sync that breaks bundling, the tarball or native modules is caught here.
+      - name: Check the packed CLI
+        if: steps.merge.outputs.status == 'merged'
+        run: bash scripts/check-packed-cli.sh
 
       - name: Merge the pull request (merge commit only)
         if: steps.merge.outputs.status == 'merged'

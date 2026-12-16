@@ -26,7 +26,13 @@ export const UPSTREAM_URL = "https://github.com/leonvanzyl/codeden.git";
 export const SYNC_BRANCH = "sync/upstream";
 
 /** The checks the workflow runs on the merge result before it merges the pull request. */
-const CHECKS = ["pnpm typecheck", "pnpm lint", "pnpm test", "pnpm build"];
+const CHECKS = [
+  "pnpm typecheck",
+  "pnpm lint",
+  "pnpm test",
+  "pnpm build",
+  "bash scripts/check-packed-cli.sh",
+];
 
 /** The first 7 characters of a commit id. */
 const short = (sha) => sha.slice(0, 7);
