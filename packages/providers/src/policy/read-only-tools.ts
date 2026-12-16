@@ -7,7 +7,7 @@ import { matchesLong } from "./read-only-options";
  * undefined. Git's rules are in `read-only-git.ts`.
  */
 
-/** `gh` command groups whose reading verbs may run (extensions and other groups may not). */
+/** `gh` command groups whose common reading verbs may run (extensions and other groups may not). */
 const GH_GROUPS = new Set([
   "pr",
   "issue",
@@ -24,8 +24,34 @@ const GH_GROUPS = new Set([
   "secret",
   "variable",
 ]);
-/** `gh <group> <verb>` verbs that only read. */
+/** `gh <group> <verb>` verbs that only read in every listed group. */
 const READ_ONLY_GH = new Set(["view", "list", "status", "diff", "checks"]);
+/**
+ * Further `gh <group> <verb>` pairs that only read GitHub and change nothing there or in the
+ * login: `gh auth status` prints the login state, `gh run watch` follows a run, and the
+ * downloads fetch artifacts, writing only local files (a read-only session still refuses them).
+ */
+const GH_GROUP_READS = new Map<string, ReadonlySet<string>>([
+  ["auth", new Set(["status"])],
+  ["release", new Set(["download"])],
+  ["run", new Set(["download", "watch"])],
+]);
+/**
+ * True when a `gh auth status` flag prints the login's token: `--show-token`, or a short word
+ * holding `t` (`-t`, and in a cluster: pflag reads `-th host` as `-t -h host`). Only an explicit
+ * false value on that `t` (`-t=false`, `-at=false`) turns it off; anything else reads as on, so
+ * an odd form refuses rather than lets a token through (`-ta=false` leaves `t` on).
+ */
+function printsToken(words: string[]): boolean {
+  const off = /^-[a-z]*t=(?:0|f|false)$/i;
+  return words.some((a) => {
+    if (a === "--show-token") return true;
+    if (a.startsWith("--show-token=")) {
+      return !/^(?:0|f|false)$/i.test(a.slice("--show-token=".length));
+    }
+    return /^-[a-z]*t/.test(a) && !off.test(a);
+  });
+}
 /** Global `gh` flags that take the next word as their value (`gh -R o/r pr list`). */
 const GH_VALUED = new Set(["-r", "--repo", "--hostname"]);
 
@@ -33,6 +59,18 @@ const GH_VALUED = new Set(["-r", "--repo", "--hostname"]);
 export interface GhChange {
   api: boolean;
   reason: string;
+}
+
+/** The group and verb of `gh`'s lower-cased arguments, skipping the valued global flags. */
+function ghGroupAndVerb(words: string[]): { group?: string; verb?: string } {
+  const positional: string[] = [];
+  for (let i = 0; i < words.length; i += 1) {
+    const arg = words[i] as string;
+    if (GH_VALUED.has(arg)) i += 1;
+    else if (!arg.startsWith("-")) positional.push(arg);
+  }
+  const [group, verb] = positional;
+  return { group, verb };
 }
 
 /**
@@ -43,13 +81,7 @@ export interface GhChange {
  */
 export function ghChange(args: string[]): GhChange | undefined {
   const words = args.map((a) => a.toLowerCase());
-  const positional: string[] = [];
-  for (let i = 0; i < words.length; i += 1) {
-    const arg = words[i] as string;
-    if (GH_VALUED.has(arg)) i += 1;
-    else if (!arg.startsWith("-")) positional.push(arg);
-  }
-  const [group, verb] = positional;
+  const { group, verb } = ghGroupAndVerb(words);
   if (group === "search" || group === "status") return undefined;
   if (group === "api") {
     const at = words.findIndex((a) => a === "-x" || a === "--method");
@@ -68,7 +100,14 @@ export function ghChange(args: string[]): GhChange | undefined {
     }
     return undefined;
   }
-  if (!group || !GH_GROUPS.has(group) || !verb || !READ_ONLY_GH.has(verb)) {
+  // `gh auth status --show-token` prints the login's token: a secret, not a plain read.
+  if (group === "auth" && verb === "status" && printsToken(words)) {
+    return { api: false, reason: "Prints the GitHub login's token" };
+  }
+  const reads =
+    (group !== undefined && GH_GROUPS.has(group) && verb !== undefined && READ_ONLY_GH.has(verb)) ||
+    (group !== undefined && verb !== undefined && (GH_GROUP_READS.get(group)?.has(verb) ?? false));
+  if (!reads) {
     return {
       api: false,
       reason: `Runs ${group && verb ? `gh ${group} ${verb}` : "a gh command"}, which changes something outside the worktree`,
@@ -80,10 +119,17 @@ export function ghChange(args: string[]): GhChange | undefined {
 /** Why `gh <args>` is refused in a read-only session. */
 export function ghDenial(args: string[]): string | undefined {
   const change = ghChange(args);
-  if (!change) return undefined;
-  return change.api
-    ? "Only GET requests with gh api are allowed in a read-only session"
-    : "Only read-only gh commands are allowed (view, list, status, diff, checks, search, GET api)";
+  if (change) {
+    return change.api
+      ? "Only GET requests with gh api are allowed in a read-only session"
+      : "Only read-only gh commands are allowed in a read-only session";
+  }
+  // A download only reads GitHub, but it writes the files it fetches.
+  const { group, verb } = ghGroupAndVerb(args.map((a) => a.toLowerCase()));
+  if (verb === "download" && (group === "run" || group === "release")) {
+    return "gh downloads write files, which a read-only session does not allow";
+  }
+  return undefined;
 }
 
 const ADDRESS = String.raw`(?:\d+|\$|/(?:[^/\\]|\\.)*/)`;

@@ -11,6 +11,8 @@ import { isTurnLimitError } from "../sessions/turn-slots";
 import { CI_KICK_NUDGE } from "./ci-kick";
 import { letGoReviewer } from "./cleanup";
 import type { FactoryContext } from "./context";
+import { itemHeld } from "./hold";
+import { RECOVERED, recoverable, recoveries } from "./infra-failures";
 import { legacyCiWait } from "./legacy-ci";
 import { closeInboxFor } from "./merge";
 import { continuePrompt } from "./prompts-integration";
@@ -33,41 +35,14 @@ import { ownsTurnRaceFailure } from "./turn-race";
  * to building with a "continue" message otherwise, or to the queue for a fresh builder when the
  * old one is gone or never started (it never ran a turn, so its brief never reached the provider).
  * At most `MAX_RECOVERIES` times per item. Failures recorded before `failureKind` existed are
- * recognised by their reason.
+ * recognised by their reason. A held issue's item is not recovered: it stays parked until the
+ * issue is released (`hold.ts`).
  */
 
-export const MAX_RECOVERIES = 3;
-
-const RECOVERED = "infra_";
-
-/** Reasons of infrastructure failures recorded before `failureKind` existed. */
-const LEGACY_REASONS = [
-  /^The builder session (failed|is gone)/,
-  /No CI reported on the head commit/,
-  /CI never started on /,
-];
+export { isInfraFailure, MAX_RECOVERIES, recoverable, recoveries } from "./infra-failures";
 
 /** CI that never reported on the PR's head (the legacy reason included). */
 const NO_CI = /CI never started on |No CI reported on the head commit/;
-
-/** Whether the item failed for a reason outside its code. */
-export function isInfraFailure(item: FactoryItem): boolean {
-  if (item.stage !== "failed") return false;
-  if (item.failureKind) return item.failureKind === "infrastructure";
-  return LEGACY_REASONS.some((re) => re.test(item.reason ?? ""));
-}
-
-/** How many times the loop already put the item back after an infrastructure failure. */
-export function recoveries(item: FactoryItem): number {
-  let n = 0;
-  while (item.nudges[`${RECOVERED}${n + 1}`]) n++;
-  return n;
-}
-
-/** An infrastructure failure the loop will still put back by itself. */
-export function recoverable(item: FactoryItem): boolean {
-  return isInfraFailure(item) && recoveries(item) < MAX_RECOVERIES;
-}
 
 /**
  * The item's open PR: its own, or one its builder opened (found by session or branch). Not one
@@ -131,6 +106,9 @@ export async function recoverInfraFailures(
   for (const item of ctx.store.items(project.id, ["failed"])) {
     if (paused && item.source !== "revert") continue;
     if (opts.only && !opts.only.has(item.id)) continue;
+    // Held work is parked: a failed item of it waits until the issue is released, like its
+    // queued work (`hold.ts`). A revert is never held, so a regression's repair still goes on.
+    if (itemHeld(ctx, item)) continue;
     // This is an upgrade of the CI policy, not a failed agent turn. Re-evaluate
     // every gate on the existing PR before the merge queue runs, even if the
     // ownership poll just read it. No new build, empty commit or retry charge.

@@ -178,9 +178,10 @@ const TEST_OUTPUT_LIMIT = 50_000;
 export const EVIDENCE_HEADING = "### Evidence from CodeDen";
 
 /**
- * The Markdown comment for published evidence, a summary and optional test output. Test output
- * is redacted first (tokens, keys, passwords, credentials in URLs): it is raw command output,
- * and the comment stays on GitHub. Ordinary lines (test names, paths, stack frames) are kept.
+ * The Markdown comment for published evidence, a summary and optional test output. All of the
+ * agent-written text (summary, file captions, test output) is redacted first (tokens, keys,
+ * passwords, credentials in URLs): it is raw prose or command output, and the comment stays on
+ * GitHub. Ordinary lines (test names, paths, stack frames) are kept.
  */
 export function evidenceComment(opts: {
   files: PublishedEvidence[];
@@ -189,13 +190,14 @@ export function evidenceComment(opts: {
   sessionLabel: string;
 }): string {
   const parts: string[] = [EVIDENCE_HEADING, ""];
-  if (opts.summary) parts.push(opts.summary.trim(), "");
+  if (opts.summary) parts.push(redactAndCount(opts.summary.trim()).text, "");
   for (const file of opts.files) {
+    const caption = file.caption === undefined ? undefined : redactAndCount(file.caption).text;
     if (file.isImage) {
-      parts.push(`![${escapeAlt(file.caption ?? file.name)}](${file.url})`);
-      if (file.caption) parts.push(`*${file.caption}*`);
+      parts.push(`![${escapeAlt(caption ?? file.name)}](${file.url})`);
+      if (caption) parts.push(`*${caption}*`);
     } else {
-      parts.push(`- [${file.name}](${file.url})${file.caption ? `: ${file.caption}` : ""}`);
+      parts.push(`- [${file.name}](${file.url})${caption ? `: ${caption}` : ""}`);
     }
     parts.push("");
   }

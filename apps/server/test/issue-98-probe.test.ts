@@ -50,7 +50,7 @@ const settle = () => new Promise((r) => setTimeout(r, 20));
  * provider, so the switch replaces the session (`fallBack`). The retirement can be held to let
  * the switch timeout fire in the middle of it.
  */
-function setup() {
+function setup(opts: { holdStart?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "codeden-98-"));
   const db = openDatabase(join(dir, "codeden.db"));
   const store = new EventStore(db.db);
@@ -97,6 +97,7 @@ function setup() {
   };
   const adopted: { id: string; messages: unknown[] }[] = [];
   const restored: QueuedMessage[] = [];
+  const stopped: string[] = [];
   let started = 0;
   let release = () => {};
   const gate = new Promise<void>((r) => {
@@ -108,15 +109,22 @@ function setup() {
   });
   const sessions = {
     isDelivering: () => false,
+    stop: async (id: string) => void stopped.push(id),
     stopKeepingQueue: async () => {
-      enteredResolve();
-      await gate;
+      if (!opts.holdStart) {
+        enteredResolve();
+        await gate;
+      }
       return [waiting];
     },
     restoreQueued: (messages: QueuedMessage[]) => void restored.push(...messages),
     adoptQueued: (id: string, messages: unknown[]) => void adopted.push({ id, messages }),
     update: async (id: string, req: Partial<Session>) => repo.update(id, (s) => ({ ...s, ...req })),
     start: async (request: { provider?: string; model?: string }) => {
+      if (opts.holdStart) {
+        enteredResolve();
+        await gate;
+      }
       started += 1;
       const created: Session = {
         ...sampleSession,
@@ -173,11 +181,13 @@ function setup() {
   return {
     db,
     repo,
+    roles,
     pm,
     waiting,
     switcher,
     adopted,
     restored,
+    stopped,
     released,
     started: () => started,
     entered,
@@ -229,6 +239,31 @@ describe("a provider switch that replaces the role session", () => {
     // The abandoned switch must not send the failed turn's message to the new session too.
     expect(e.adopted).toEqual([]);
     expect(e.restored).toEqual([e.waiting]);
+    expect(e.repo.find(e.pm.id)?.session.archivedAt).toBeNull();
+    e.db.close();
+  });
+
+  it("stops the session it started when the change is abandoned after that start", async () => {
+    const e = setup({ holdStart: true });
+    let alive = true;
+    const run = e.roles.fallBack(
+      e.pm,
+      {
+        provider: "other",
+        model: "x",
+        fallback: { home: "opencode", homeModel: "a", until: null, limited: {} },
+      },
+      () => alive,
+    );
+    // The new session's start is under way when the change is abandoned.
+    await e.entered;
+    alive = false;
+    e.release();
+    await run;
+    // It is stopped before being archived: an archived session still active would block
+    // every later start of the role as a work-key conflict.
+    expect(e.stopped).toEqual(["pm-2"]);
+    expect(e.repo.find("pm-2")?.session.archivedAt).toBeTruthy();
     expect(e.repo.find(e.pm.id)?.session.archivedAt).toBeNull();
     e.db.close();
   });

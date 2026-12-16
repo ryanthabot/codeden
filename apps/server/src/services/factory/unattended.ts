@@ -10,6 +10,7 @@ import type {
 } from "@codeden/contracts";
 import { badRequest, errorMessage } from "../errors";
 import { type FactoryContext, raiseInbox } from "./context";
+import { redactDetail } from "./redact";
 import { isFactorySession } from "./sessions";
 
 /**
@@ -115,6 +116,11 @@ export function recordDecision(
   if (!by.projectId) {
     throw badRequest("Only a project's sessions record factory decisions", "no_project");
   }
+  // The text is agent-written and may quote code, logs or a config with a token in it: the
+  // inbox item is stored and the digest shows it, so redact before either sees it.
+  const question = redactDetail(req.question);
+  const decision = redactDetail(req.decision);
+  const reasoning = redactDetail(req.reasoning);
   const id = `${DECISION_INBOX_PREFIX}${randomUUID()}`;
   raiseInbox(ctx, {
     id,
@@ -124,13 +130,13 @@ export function recordDecision(
     priority: req.needsHuman ? "high" : "low",
     projectId: by.projectId,
     sessionId: by.sessionId,
-    title: `${req.needsHuman ? "Factory needs you" : "Factory decided"}: ${oneLine(req.question, 120)}`,
+    title: `${req.needsHuman ? "Factory needs you" : "Factory decided"}: ${oneLine(question, 120)}`,
     body: [
-      `**Question:** ${req.question}`,
+      `**Question:** ${question}`,
       "",
-      `**Decision:** ${req.decision}`,
+      `**Decision:** ${decision}`,
       "",
-      `**Why:** ${req.reasoning}`,
+      `**Why:** ${reasoning}`,
       "",
       req.needsHuman
         ? "The factory carried on with everything that doesn't depend on this. Reply in the session, or change the vision, to settle it."

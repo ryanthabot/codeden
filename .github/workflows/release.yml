@@ -5,7 +5,7 @@ on:
     tags: ["v*.*.*"]
   # Actions > Release > Run workflow (on main): pick patch, minor or major and the workflow
   # bumps the version, runs the checks, commits and tags it, and publishes. "dry-run" builds
-  # and packs only, with no version change, npm publish or GitHub Release.
+  # and packs only, with no version change or GitHub Release.
   workflow_dispatch:
     inputs:
       release:
@@ -16,7 +16,6 @@ on:
 
 permissions:
   contents: write
-  id-token: write
 
 jobs:
   release:
@@ -34,7 +33,6 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-          registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
 
       # Bumped before the checks and the build, so they run against the version being
@@ -94,6 +92,10 @@ jobs:
           git tag "v$VERSION"
           git push --atomic origin HEAD:refs/heads/main "refs/tags/v$VERSION"
 
+      # This fork releases through GitHub Releases only: never add an npm publish step here.
+      # `codeden` on npm is the official package, and this fork must not publish it.
+      # scripts/ci-workflows.test.mjs fails if an npm publish comes back (e.g. with an
+      # upstream sync).
       - name: Pack
         id: pack
         shell: bash
@@ -101,16 +103,6 @@ jobs:
         run: |
           npm pack --pack-destination "$RUNNER_TEMP"
           echo "tarball=$RUNNER_TEMP/codeden-${{ steps.version.outputs.version }}.tgz" >> "$GITHUB_OUTPUT"
-
-      # Authenticates with npm Trusted Publishing (OIDC): the package's npm settings trust
-      # leonvanzyl/codeden + release.yml, so no token secret is needed. Requires npm >= 11.5.1.
-      - name: Publish to npm (trusted publishing)
-        if: env.DRY_RUN != 'true'
-        shell: bash
-        run: |
-          npm install -g npm@latest
-          npm --version
-          npm publish "${{ steps.pack.outputs.tarball }}" --provenance --access public
 
       # Created as a draft: the desktop jobs attach their installers and update files
       # (latest*.yml) to it, and `publish` makes it public only once all of them are there.
@@ -251,8 +243,8 @@ jobs:
           path: ${{ steps.files.outputs.dir }}
 
   # Publish the release once every desktop build is attached. If a desktop job fails, the
-  # release stays a draft (npm is already published); re-run the failed job, and this job
-  # publishes it once everything has succeeded.
+  # release stays a draft; re-run the failed job, and this job publishes it once everything
+  # has succeeded.
   publish:
     name: Publish the GitHub Release
     needs: [release, desktop]

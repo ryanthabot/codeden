@@ -12,6 +12,7 @@ import type { WorkspaceFs } from "../workspace-fs/workspace-fs";
 import type { GithubClient } from "./client";
 import { commitEvidence, type EvidenceFile, evidenceComment, evidenceFileNames } from "./evidence";
 import { commentOnIssue } from "./issues";
+import { sessionLabel } from "./session-label";
 
 /** One evidence file: a path in the session's worktree, or an artifact (e.g. a screenshot). */
 export interface EvidenceSource {
@@ -178,9 +179,7 @@ export async function attachEvidence(
     files: published?.files ?? [],
     summary: input.summary,
     testOutput: input.testOutput,
-    sessionLabel: session.title
-      ? `CodeDen session ${session.title} (\`${session.id}\`)`
-      : `CodeDen session \`${session.id}\``,
+    sessionLabel: `CodeDen session ${sessionLabel(session)}`,
   });
   const comment = await commentOnIssue({ client }, repo, target.number, body);
   return {

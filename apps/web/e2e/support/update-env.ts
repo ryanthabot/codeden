@@ -1,7 +1,8 @@
 /**
  * A published-style CodeDen (the current build copied out of the repository) started through
  * its real CLI, plus a fake npm registry serving the same build relabelled as a newer version,
- * for the one-click update test (§16). Needs `apps/cli/dist` (`pnpm e2e` builds it).
+ * for the fork-only update test (#45): the registry must never be asked. Needs
+ * `apps/cli/dist` (`pnpm e2e` builds it).
  */
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";

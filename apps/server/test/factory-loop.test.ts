@@ -1,6 +1,6 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import type { FactoryItem, ReviewVerdictInit } from "@codeden/contracts";
+import type { FactoryItem, Project, ReviewVerdictInit } from "@codeden/contracts";
 import { ReviewVerdict } from "@codeden/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ServiceError } from "../src/services/errors";
@@ -22,10 +22,11 @@ afterEach(() => env?.close());
 const enable = (
   mode: "software_factory" | "dark_factory" = "software_factory",
   limits: object = {},
+  project: Project = env.project,
 ) =>
-  env.factory.setMode(env.project.id, {
+  env.factory.setMode(project.id, {
     mode,
-    limits: { ...env.project.factoryLimits, autoMerge: true, ...limits },
+    limits: { ...project.factoryLimits, autoMerge: true, ...limits },
   } as Parameters<FactoryEnv["factory"]["setMode"]>[1]);
 
 const tick = () => env.factory.tick(env.project.id);
@@ -33,11 +34,18 @@ const items = (stage?: FactoryItem["stage"]) =>
   env.factory.data.items(env.project.id, stage ? [stage] : undefined);
 const item = (id: string) => env.factory.data.item(id) as FactoryItem;
 
+/** A fresh work key per item: two items in one test never share one. */
+let nextWorkKey = 1;
+
 /** A classified feature, already analyzed, waiting for an agent. */
-function backlogItem(title = "Add a counter", score = 0.5): FactoryItem {
+function backlogItem(
+  title = "Add a counter",
+  score = 0.5,
+  project: Project = env.project,
+): FactoryItem {
   return env.factory.data.createItem({
-    projectId: env.project.id,
-    workKey: `issue:${Math.floor(Math.random() * 1000) + 1}`,
+    projectId: project.id,
+    workKey: `issue:${nextWorkKey++}`,
     title,
     summary: "Users want to count things",
     source: "discovery",
@@ -55,6 +63,23 @@ function backlogItem(title = "Add a counter", score = 0.5): FactoryItem {
     acceptanceCriteria: ["Counter increments"],
     issue: { number: 3, url: "https://github.com/acme/app/issues/3", title },
   });
+}
+
+/** Another GitHub project in the same environment (same repo folder, its own loop and sessions). */
+function secondProject(id: string, name: string): Project {
+  const now = new Date().toISOString();
+  const project = {
+    ...env.project,
+    id,
+    name,
+    slug: id,
+    killSwitch: false,
+    createdAt: now,
+    updatedAt: now,
+  } as Project;
+  env.store.append([{ type: "project.created", sessionId: null, payload: { project } }]);
+  env.gh.githubProjects.add(project.id);
+  return project;
 }
 
 /** Build an item until its PR is in verification. */
@@ -339,40 +364,55 @@ describe("factory loop state machine (§10.1)", () => {
     });
   });
 
-  /** Start a builder, hold its start, press stop, then let it finish: what Stop now left. */
+  /**
+   * Start a builder in each of `projectCount` projects, hold its start, press stop, then let it
+   * finish: what Stop now left. With two projects, a global stop that stopped only the first
+   * project fails here.
+   */
   async function stopDuringBuilderStart(
     stop: () => Promise<{ stoppedSessions: string[] }>,
+    projectCount = 1,
   ): Promise<void> {
     env = createFactoryEnv();
-    enable();
-    const it1 = backlogItem();
+    const projects = [env.project];
+    for (let n = 2; n <= projectCount; n++) projects.push(secondProject(`p-${n}`, `project-${n}`));
+    for (const project of projects) enable("software_factory", {}, project);
+    const items = projects.map((project) => backlogItem("Add a counter", 0.5, project));
+    const workKeys = new Set(items.map((i) => i.workKey));
     const original = env.sessions.start.bind(env.sessions);
-    let reachedStart!: () => void;
-    const atStart = new Promise<void>((resolve) => (reachedStart = resolve));
-    let letStart!: () => void;
-    const gate = new Promise<void>((resolve) => (letStart = resolve));
+    let reachedCount = 0;
+    let reachedAll!: () => void;
+    const atStart = new Promise<void>((resolve) => (reachedAll = resolve));
+    let letAll!: () => void;
+    const gate = new Promise<void>((resolve) => (letAll = resolve));
     env.sessions.start = async (req) => {
-      if (req.workKey === it1.workKey) {
-        reachedStart();
+      if (req.workKey && workKeys.has(req.workKey)) {
+        reachedCount += 1;
+        if (reachedCount === projectCount) reachedAll();
         await gate;
       }
       return original(req);
     };
 
-    const ticking = tick();
+    const ticking = Promise.all(projects.map((project) => env.factory.tick(project.id)));
     await atStart;
-    // Stop now comes in while the builder's start is still in flight.
+    // Stop now comes in while the builders' starts are still in flight.
     const stopping = stop();
-    letStart();
+    letAll();
     await ticking;
     const res = await stopping;
 
-    const builders = env.repo.list({ projectId: env.project.id, role: "agent" });
-    expect(builders).toHaveLength(1);
-    expect(builders[0]?.status).toBe("stopped");
-    expect(res.stoppedSessions).toEqual([builders[0]?.id]);
-    expect(env.factory.data.loopOrNew(env.project.id).state).toBe("stopped");
-    expect(item(it1.id)).toMatchObject({ stage: "backlog", builderSessionId: null });
+    const builderIds = projects.map((project) => {
+      const builders = env.repo.list({ projectId: project.id, role: "agent" });
+      expect(builders).toHaveLength(1);
+      expect(builders[0]?.status).toBe("stopped");
+      expect(env.factory.data.loopOrNew(project.id).state).toBe("stopped");
+      return builders[0]?.id;
+    });
+    expect([...res.stoppedSessions].sort()).toEqual([...builderIds].sort());
+    for (const it of items) {
+      expect(item(it.id)).toMatchObject({ stage: "backlog", builderSessionId: null });
+    }
   }
 
   it("Stop now waits for a tick in flight and stops the session it started", async () => {
@@ -380,7 +420,7 @@ describe("factory loop state machine (§10.1)", () => {
   });
 
   it("the global Stop now is a barrier too", async () => {
-    await stopDuringBuilderStart(() => env.factory.setGlobalKillSwitch(true));
+    await stopDuringBuilderStart(() => env.factory.setGlobalKillSwitch(true), 2);
   });
 
   it("opens a revert PR and pauses when main CI fails after a merge", async () => {
