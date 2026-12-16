@@ -25,6 +25,9 @@ describe("gh verbs that only read (#148)", () => {
     for (const cmd of [
       "gh auth status",
       "gh auth status --hostname github.com",
+      // pflag reads a bool shorthand's value; an explicit false does not print the token.
+      "gh auth status -t=false",
+      "gh auth status --show-token=false",
       "gh run watch 12",
       "gh run watch 123 --exit-status",
       "gh run download 12",
@@ -43,6 +46,11 @@ describe("gh verbs that only read (#148)", () => {
       // It prints the login's token, a secret, so it is not a plain read.
       "gh auth status --show-token",
       "gh auth status -t",
+      // pflag accepts a bool shorthand's value: these still turn it on.
+      "gh auth status -t=true",
+      "gh auth status -t=1",
+      "gh auth status -t=TRUE",
+      "gh auth status --show-token=true",
       "gh run cancel 12",
       "gh run rerun 12",
       "gh release create v1",
@@ -50,6 +58,13 @@ describe("gh verbs that only read (#148)", () => {
       "gh release upload v1 dist/x.zip",
       "gh pr merge 12",
     ]) {
+      expect(action(cmd), cmd).toBe("outside_worktree");
+    }
+  });
+
+  it("reads a group named like an object property as a gh command", () => {
+    // A plain object lookup would find Object.prototype's members here and throw.
+    for (const cmd of ["gh constructor status", "gh __proto__ status"]) {
       expect(action(cmd), cmd).toBe("outside_worktree");
     }
   });

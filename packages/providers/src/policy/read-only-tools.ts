@@ -31,16 +31,25 @@ const READ_ONLY_GH = new Set(["view", "list", "status", "diff", "checks"]);
  * login: `gh auth status` prints the login state, `gh run watch` follows a run, and the
  * downloads fetch artifacts, writing only local files (a read-only session still refuses them).
  */
-const GH_GROUP_READS: Record<string, ReadonlySet<string>> = {
-  auth: new Set(["status"]),
-  release: new Set(["download"]),
-  run: new Set(["download", "watch"]),
-};
-/** True when a `gh auth status` flag prints the login's token (`-t`, also in a cluster, `--show-token`). */
+const GH_GROUP_READS = new Map<string, ReadonlySet<string>>([
+  ["auth", new Set(["status"])],
+  ["release", new Set(["download"])],
+  ["run", new Set(["download", "watch"])],
+]);
+/**
+ * True when a `gh auth status` flag prints the login's token: `--show-token`, or a short cluster
+ * holding `t` (`-t`, `-at`), with pflag's bool value when given (`-t=true`; only an explicit
+ * false value turns it off). Anything else is read as on, so an odd value refuses rather than
+ * lets a token through.
+ */
 function printsToken(words: string[]): boolean {
-  return words.some(
-    (a) => a === "--show-token" || a.startsWith("--show-token=") || /^-[a-z]*t[a-z]*$/.test(a),
-  );
+  const on = (value: string | undefined) => value === undefined || !/^(?:0|f|false)$/i.test(value);
+  return words.some((a) => {
+    if (a === "--show-token") return true;
+    if (a.startsWith("--show-token=")) return on(a.slice("--show-token=".length));
+    const short = /^-[a-z]*t(?:=(.*))?$/.exec(a);
+    return short !== null && on(short[1]);
+  });
 }
 /** Global `gh` flags that take the next word as their value (`gh -R o/r pr list`). */
 const GH_VALUED = new Set(["-r", "--repo", "--hostname"]);
@@ -96,7 +105,7 @@ export function ghChange(args: string[]): GhChange | undefined {
   }
   const reads =
     (group !== undefined && GH_GROUPS.has(group) && verb !== undefined && READ_ONLY_GH.has(verb)) ||
-    (group !== undefined && verb !== undefined && (GH_GROUP_READS[group]?.has(verb) ?? false));
+    (group !== undefined && verb !== undefined && (GH_GROUP_READS.get(group)?.has(verb) ?? false));
   if (!reads) {
     return {
       api: false,
