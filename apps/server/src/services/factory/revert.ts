@@ -150,7 +150,8 @@ function failedOnMain(item: FactoryItem): string[] {
  * The revert merged and CI on the default branch passed on it: the regression is over. Its inbox
  * item is resolved, the loop resumes when a regression paused it and no other revert is still on
  * its way (a pause for another reason stays), and the reverted item's revise round is due
- * (`reviseAfterReverts`).
+ * (`reviseAfterReverts`). Every other regression is settled as the resume would settle it
+ * (`settleRegressions`).
  */
 export function revertLanded(
   ctx: FactoryContext,
@@ -190,15 +191,44 @@ export function revertLanded(
     wake: false,
   });
   if (!paused) return clearFailures(loop);
+  // The loop resumes here, so resumeWhenGreen (which only acts on a pause) won't settle the
+  // other regressions: do it now, as it would (#267).
+  settleRegressions(ctx, project, `CI on ${branch} is green again`);
   ctx.log?.(`factory: resuming ${project.id}: revert ${revertPr} merged and ${branch} is green`);
   return { ...clearFailures(loop), state: "idle", pausedReason: null };
 }
 
 /**
- * The user resumed the loop: they judged the default branch themselves. A merged revert whose CI
- * on it never reported is no longer watched, and work whose revert merged (green, red or never
- * verified) goes back to its builder as a revise round, as when CI turned green: once per item
- * (`reviseAfterReverts`). Its regression's inbox item is resolved.
+ * Every regression left once the default branch is green again and no revert is on its way:
+ * work whose revert merged (green, red or never verified) goes back to its builder
+ * (`revertsOnResume`), and each open regression inbox item is resolved - saying the revert
+ * didn't merge when it didn't, in which case the merge stands. Run whenever the loop resumes
+ * after a regression, whether a landing revert (`revertLanded`) or a person (`resumeWhenGreen`)
+ * resumed it.
+ */
+function settleRegressions(ctx: FactoryContext, project: Project, green: string): void {
+  revertsOnResume(ctx, project.id);
+  const reverts = ctx.store.items(project.id).filter((i) => i.source === "revert");
+  for (const original of ctx.store.items(project.id, ["reverted"])) {
+    const inbox = ctx.inbox.find(regressionInboxId(original.id));
+    if (inbox?.status !== "open") continue;
+    if (reverts.some((r) => r.revertOf === original.id && revertMerged(r))) {
+      ctx.inbox.close(inbox, "resolved", { note: green });
+      continue;
+    }
+    ctx.inbox.close(inbox, "resolved", { note: `${green}; the revert didn't merge` });
+    ctx.store.updateItem(original.id, (i) => ({
+      ...i,
+      note: `Its revert didn't merge, and ${green}: its merge stands`,
+    }));
+  }
+}
+
+/**
+ * The loop resumed (a person judged the default branch themselves, or a revert landed): a merged
+ * revert whose CI on it never reported is no longer watched, and work whose revert merged (green,
+ * red or never verified) goes back to its builder as a revise round, as when CI turned green: once
+ * per item (`reviseAfterReverts`). Its regression's inbox item is resolved.
  */
 export function revertsOnResume(ctx: FactoryContext, projectId: string): void {
   const at = ctx.now().toISOString();
@@ -244,22 +274,8 @@ export async function resumeWhenGreen(
   if (liveReverts(ctx, project.id).length > 0) return loop;
   const head = await ctx.github.mainHead(project.id).catch(() => null);
   if (head?.checks !== "success") return loop;
-  revertsOnResume(ctx, project.id);
   const green = `CI on ${branch} is green again (${head.sha.slice(0, 7)})`;
-  const reverts = ctx.store.items(project.id).filter((i) => i.source === "revert");
-  for (const original of ctx.store.items(project.id, ["reverted"])) {
-    const inbox = ctx.inbox.find(regressionInboxId(original.id));
-    if (inbox?.status !== "open") continue;
-    if (reverts.some((r) => r.revertOf === original.id && revertMerged(r))) {
-      ctx.inbox.close(inbox, "resolved", { note: green });
-      continue;
-    }
-    ctx.inbox.close(inbox, "resolved", { note: `${green}; the revert didn't merge` });
-    ctx.store.updateItem(original.id, (i) => ({
-      ...i,
-      note: `Its revert didn't merge, and ${green}: its merge stands`,
-    }));
-  }
+  settleRegressions(ctx, project, green);
   factoryNotice(ctx, {
     id: `factory.regression-over:${project.id}:${head.sha}`,
     projectId: project.id,
