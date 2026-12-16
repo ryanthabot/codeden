@@ -25,9 +25,10 @@ export type OrchestrationRole = "orchestrator" | "pm";
 
 /**
  * Why a role's session is replaced: its provider setting moved, a person started fresh, its
- * provider hit its usage limit (`limit`), or that limit has reset and the role goes back.
+ * provider hit its usage limit (`limit`), that limit has reset and the role goes back, or its
+ * start failed on that provider (`failed`) and it moves to another one.
  */
-export type ReplaceReason = "moved" | "fresh" | "limit" | "reset";
+export type ReplaceReason = "moved" | "fresh" | "limit" | "reset" | "failed";
 
 /** A fallback after a usage limit: the target that takes over, and the message to send again. */
 export interface FallbackPlan {
@@ -103,6 +104,12 @@ export class RoleSessions {
       runner: Pick<RunnerPort, "isConnected" | "providers">;
       /** A role's retired session was replaced by a new one (which took over its queue). */
       onMoved?: (from: Session, to: Session, why: ReplaceReason) => void;
+      /**
+       * A role session whose start failed (it never ran a turn): the next use asks for a way to
+       * move it to another ready provider, or to tell its owner what to fix. Returns the role's
+       * session after that (the same one when it stayed). Never throws.
+       */
+      onStartFailed?: (session: Session) => Promise<Session | undefined>;
       now?: () => number;
       log?: (message: string) => void;
     },
@@ -275,7 +282,15 @@ export class RoleSessions {
     try {
       created = await this.create(role, projectId, plan);
     } catch (error) {
-      if (existing && (queued.length > 0 || given.why === "fresh" || given.why === "limit")) {
+      // A move the role needed (fresh, a limit or a failed start) keeps the old session when
+      // the new one can't be made; a plain settings move waits for its next message or wake.
+      if (
+        existing &&
+        (queued.length > 0 ||
+          given.why === "fresh" ||
+          given.why === "limit" ||
+          given.why === "failed")
+      ) {
         this.deps.repo.update(existing.id, (s) => ({ ...s, archivedAt: null }));
         this.deps.sessions.restoreQueued(queued);
         this.retired.delete(key);
@@ -283,8 +298,11 @@ export class RoleSessions {
       throw error;
     }
     if (!alive()) {
-      // Abandoned while the new session started: nothing was sent to it, so it is retired
-      // again and the old one put back.
+      // Abandoned while the new session started: nothing was sent to it, so it is stopped and
+      // retired again, and the old one put back. Only archiving it would leave a session that
+      // is still active (created, queued, starting) blocking every later start of the role as
+      // a conflict.
+      await this.deps.sessions.stop(created.id).catch(() => {});
       this.deps.repo.update(created.id, (s) => ({ ...s, archivedAt: new Date().toISOString() }));
       this.restore(existing, queued, key);
       return undefined;
@@ -381,7 +399,10 @@ export class RoleSessions {
       }
       const existing = this.find(role, projectId);
       const plan = existing && this.retirement(existing);
-      if (existing && !plan) return existing;
+      if (existing && !plan) {
+        const recovered = await this.recover(existing);
+        return recovered ?? existing;
+      }
       const session = await this.exclusive(key, () =>
         this.replace(existing, role, projectId, true, plan ?? MOVED),
       );
@@ -390,17 +411,35 @@ export class RoleSessions {
   }
 
   /**
-   * The role's provider hit its usage limit (§8.1): replace `session`, the role's current one,
-   * with a new one on `plan.provider`, as one step with a provider move, and send the failed
-   * turn's message again there, ahead of what waited in the queue. Undefined (nothing changed)
-   * when the session is no longer the role's, is changing, or runs a turn again. `alive` says
-   * whether the switch that asked is still deciding: once it is false, nothing more is sent
-   * and a retirement it crossed is put back.
+   * A role session that failed before its first turn is not used again on the same provider:
+   * `onStartFailed` moves it to another ready one, or tells its owner once what to fix. A
+   * session that ran a turn is not a failed start (its failure comes from that turn), and a
+   * stopped or idle one is left as it is.
+   */
+  private async recover(session: Session): Promise<Session | undefined> {
+    const recover = this.deps.onStartFailed;
+    if (!recover || session.status !== "failed") return undefined;
+    if (this.deps.repo.turnCount(session.id) > 0) return undefined;
+    const recovered = await recover(session);
+    if (recovered) return recovered;
+    // Another caller may have moved or replaced it while this one decided.
+    const current = this.find(session.role as OrchestrationRole, session.projectId);
+    return current && current.id !== session.id ? current : undefined;
+  }
+
+  /**
+   * The role's provider hit its usage limit (§8.1) or failed to start it (`why` "failed"):
+   * replace `session`, the role's current one, with a new one on `plan.provider`, as one step
+   * with a provider move, and send the failed turn's message again there, ahead of what waited
+   * in the queue. Undefined (nothing changed) when the session is no longer the role's, is
+   * changing, or runs a turn again. `alive` says whether the switch that asked is still
+   * deciding: once it is false, nothing more is sent and a retirement it crossed is put back.
    */
   async fallBack(
     session: Session,
     plan: FallbackPlan,
     alive?: () => boolean,
+    why: ReplaceReason = "limit",
   ): Promise<Session | undefined> {
     const role = session.role as OrchestrationRole;
     const key = keyOf(role, session.projectId);
@@ -408,7 +447,7 @@ export class RoleSessions {
     if (this.changing.has(key) || current?.id !== session.id) return undefined;
     if (isActiveSession(current) || this.deps.sessions.isDelivering(current.id)) return undefined;
     return this.exclusive(key, () =>
-      this.replace(current, role, session.projectId, true, { why: "limit", ...plan, alive }),
+      this.replace(current, role, session.projectId, true, { why, ...plan, alive }),
     );
   }
 

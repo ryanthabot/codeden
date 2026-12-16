@@ -37,6 +37,8 @@ function env(opts: {
   settings?: (string | { provider: string; model: string })[];
   clock?: () => number;
   ready?: () => Promise<string[]>;
+  /** Detection's line for a provider that can't run ("Codex is not signed in"). */
+  providerMessage?: (provider: string) => string | null;
   /** Whether a session update fails now (the runner is away or draining). */
   failUpdate?: () => boolean;
   continuations?: {
@@ -99,6 +101,7 @@ function env(opts: {
       adoptQueued: (id: string, messages: unknown) => void queued.push({ id, messages }),
     } as never,
     ...(opts.continuations && { continuations: opts.continuations }),
+    ...(opts.providerMessage && { providerMessage: opts.providerMessage }),
     ready: opts.ready ?? (async () => ["opencode"]),
     timezone: () => "UTC",
     log: (message: string) => void logs.push(message),
@@ -552,5 +555,46 @@ describe("RoleLimitSwitch", () => {
     expect(e.updates).toEqual([]);
     expect(e.queued).toEqual([]);
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves a role whose start failed to another ready provider", async () => {
+    const e = env({
+      providers: [provider("opencode", [{ id: "a" }]), provider("other", [{ id: "x" }])],
+      ready: async () => ["opencode", "other"],
+    });
+    await e.switcher.startFailed(session());
+    expect(e.fallBack).toHaveBeenCalledTimes(1);
+    const [from, plan, , why] = e.fallBack.mock.calls[0] as unknown as [
+      Session,
+      { provider: string; model: string; fallback: { limited: Record<string, string> } },
+      unknown,
+      string,
+    ];
+    expect(from.id).toBe("s1");
+    expect(plan.provider).toBe("other");
+    expect(plan.model).toBe("x");
+    // The provider that could not start it is skipped, as one at its limit would be.
+    expect(plan.fallback.limited["opencode::a"]).toBeTruthy();
+    expect(why).toBe("failed");
+    expect(e.inbox.length).toBe(0);
+  });
+
+  it("says once what to fix when no provider can start the role", async () => {
+    const e = env({
+      providers: [provider("codex", [{ id: "a" }])],
+      ready: async () => [],
+      providerMessage: (id) =>
+        id === "codex" ? "Codex is not signed in: run `codex login`" : null,
+    });
+    const failedStart = session({ provider: "codex", model: "a" });
+    await e.switcher.startFailed(failedStart);
+    await e.switcher.startFailed(failedStart);
+    expect(e.fallBack).not.toHaveBeenCalled();
+    expect(e.inbox.length).toBe(1);
+    const item = e.inbox[0] as { id: string; title: string; body: string; priority: string };
+    expect(item.id).toContain("codex");
+    expect(item.title).toContain("codex");
+    expect(item.body).toContain("codex login");
+    expect(item.priority).toBe("high");
   });
 });

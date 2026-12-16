@@ -3,6 +3,7 @@ import {
   agentEventToNewEvent,
   type InboxItem,
   PROVIDER_SWITCH_CODE,
+  type ProviderInfo,
   type ProviderSwitchData,
   projectBlocksTraining,
   type QueuedMessage,
@@ -39,11 +40,16 @@ export interface RoleLimitSwitchDeps {
   store: Pick<EventStore, "append">;
   repo: Pick<SessionRepo, "find" | "setStartMeta" | "limitWaits">;
   roles: Pick<RoleSessions, "fallBack">;
-  inbox: Pick<InboxService, "put">;
+  inbox: Pick<InboxService, "put"> & Partial<Pick<InboxService, "find">>;
   projects: Pick<ProjectService, "get">;
   settings: Pick<SettingsStore, "get">;
   /** The home runner: only a provider it loaded can take a role over. */
   runner: Pick<RunnerPort, "providers">;
+  /**
+   * A provider's readiness line for people, from the runner's detection ("Codex is not signed
+   * in: run `codex login`"), for the notice when no provider can start a role.
+   */
+  providerMessage?: (provider: string) => string | null;
   /** Sending a message again on the same session, and changing its model in place. */
   sessions: Pick<SessionService, "update" | "adoptQueued">;
   /**
@@ -114,6 +120,11 @@ export function switchInboxId(role: Session["role"], projectId: string | null): 
     : "inbox:provider-switch:orchestrator";
 }
 
+/** The inbox item about a role that can't start: one per role, project and failing provider. */
+function startNoticeId(session: Pick<Session, "role" | "projectId" | "provider">): string {
+  return `inbox:role-start:${session.role}:${session.projectId ?? ""}:${session.provider}`;
+}
+
 /**
  * "Switch provider automatically when a limit is hit" (§8.1, `settings.providers
  * .autoSwitchOnLimit`, on by default). When the root turn of the orchestrator's, a PM's or an
@@ -145,6 +156,8 @@ export class RoleLimitSwitch {
   >();
   /** Configured models already reported as removed, by session and target. */
   private readonly noticedRemoved = new Set<string>();
+  /** Failing providers already reported as unable to start a role, by role, project and provider. */
+  private readonly noticedStarts = new Set<string>();
   private work: Promise<void> = Promise.resolve();
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
@@ -763,6 +776,118 @@ export class RoleLimitSwitch {
     if (why === "limit" && hit) this.notice(from.id, hit.at, data, message);
     this.pending.set(to.id, { data, message });
     this.deps.inbox.put(this.inboxItem(to, message));
+  }
+
+  /**
+   * A role session that could not start (it never ran a turn and failed; `RoleSessions` finds
+   * it on the role's next use): move it to another ready provider or model the way a limit
+   * moves it, and when nothing can take it, put one inbox item per failing provider saying
+   * what to fix. Returns the new session, or undefined when the role stays where it is. Never
+   * throws: a wake or a message after it must still go through.
+   */
+  async startFailed(session: Session): Promise<Session | undefined> {
+    try {
+      return await this.moveFailedStart(session);
+    } catch (error) {
+      this.deps.log?.(
+        `provider switch: could not move the failed start of ${session.id}: ${errorMessage(error)}`,
+      );
+      return undefined;
+    }
+  }
+
+  private async moveFailedStart(session: Session): Promise<Session | undefined> {
+    const now = this.deps.now?.() ?? Date.now();
+    const current: ModelTarget = { provider: session.provider, model: session.model };
+    const earlier = this.deps.repo.find(session.id)?.startMeta?.fallback ?? null;
+    // The provider that could not start it is skipped as one at its limit would be, so the
+    // next use doesn't land on it again.
+    const fallback = afterLimit(earlier, current, null, now);
+    const providers = this.deps.runner.providers();
+    const ready = await this.readyProviders();
+    const preferred = this.preferred(session);
+    const pick = (only: string | undefined) =>
+      pickTarget({
+        preferred: preferred.filter((t) =>
+          only ? t.provider === only : t.provider !== session.provider,
+        ),
+        providers: only
+          ? providers.filter((p) => p.id === only)
+          : providers.filter((p) => p.id !== session.provider),
+        ready,
+        limited: fallback.limited,
+        now,
+        readOnly: true,
+        blockTrainingModels: this.blocksTraining(session),
+        exclude: current,
+      });
+    // Another provider first (a start failure is the provider's), then another model of the
+    // same one, which keeps the session's history.
+    const next = pick(undefined) ?? pick(session.provider);
+    if (!next) {
+      this.startNotice(session, providers);
+      return undefined;
+    }
+    // It can run again: a later failure on that provider is news again.
+    this.noticedStarts.delete(startNoticeId(session));
+    const effort = effortFor(
+      providers.find((p) => p.id === next.provider),
+      next.model,
+      next.effort,
+    );
+    if (next.provider !== session.provider) {
+      return this.deps.roles.fallBack(
+        session,
+        { provider: next.provider, model: next.model, effort, fallback },
+        () => true,
+        "failed",
+      );
+    }
+    await this.deps.sessions.update(session.id, { model: next.model, effort });
+    this.deps.repo.setStartMeta(session.id, (meta) => ({ ...(meta ?? EMPTY_META), fallback }));
+    return this.deps.repo.find(session.id)?.session;
+  }
+
+  /**
+   * Nothing can start the role: one item per failing provider, naming it and what fixes it
+   * (detection's own line: sign in, update the CLI, turn it on). It is not raised again while
+   * the same item waits in the inbox, nor on every wake.
+   */
+  private startNotice(session: Session, providers: readonly ProviderInfo[]): void {
+    const id = startNoticeId(session);
+    if (this.deps.inbox.find?.(id)?.status === "open") return;
+    if (this.noticedStarts.has(id)) return;
+    this.noticedStarts.add(id);
+    const name = providers.find((p) => p.id === session.provider)?.displayName ?? session.provider;
+    const fix =
+      this.deps.providerMessage?.(session.provider) ??
+      session.startError?.message ??
+      `Check ${name} in Settings → Providers: sign in, update its CLI, or turn it on.`;
+    const remedy = /[.!?]$/.test(fix.trim()) ? fix.trim() : `${fix.trim()}.`;
+    const project = session.projectId ? this.deps.projects.get(session.projectId) : null;
+    const who = project ? `${roleName("pm")} of ${project.name}` : roleName("orchestrator");
+    const now = new Date(this.deps.now?.() ?? Date.now()).toISOString();
+    this.deps.inbox.put({
+      id,
+      kind: "message",
+      status: "open",
+      priority: "high",
+      notify: "failure",
+      title: `${who} could not start on ${name}`,
+      body: `${who} could not start on ${name}, and no other provider is ready to take over. What to fix: ${remedy} Or choose another provider for it in Settings → Providers → Defaults per role.`,
+      projectId: session.projectId,
+      sessionId: session.id,
+      threadId: null,
+      itemId: null,
+      requestId: null,
+      issue: null,
+      pr: null,
+      automationRunId: null,
+      createdAt: now,
+      updatedAt: now,
+      resolvedAt: null,
+      resolution: null,
+    });
   }
 
   private text(data: ProviderSwitchData, home?: ModelTarget): string {

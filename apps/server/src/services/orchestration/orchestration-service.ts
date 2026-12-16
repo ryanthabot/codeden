@@ -90,6 +90,8 @@ export interface OrchestrationDeps {
   timezone?: () => string;
   /** Ids of the providers ready for new work (installed, signed in), for a role's fallback. */
   readyProviders?: () => Promise<string[]>;
+  /** A provider's readiness line for people, for a role that can't start ("Codex is not signed in: run `codex login`"). */
+  providerMessage?: (provider: string) => string | null;
   /**
    * Who continues a failed turn. A usage limit's switch and the automatic retry both act on the
    * same failure; the switch holds the turn while it decides, so only one continuation is sent.
@@ -129,6 +131,9 @@ export class OrchestrationService {
   constructor(private readonly deps: OrchestrationDeps) {
     this.roles = new RoleSessions({
       ...deps,
+      // A role session that failed to start is moved to another provider like one at its
+      // limit, or its owner is told what to fix.
+      onStartFailed: (session) => this.limits.startFailed(session),
       // An `ask_pm` whose question moved with the queue gets its answer from the new session.
       onMoved: (from, to, why) => {
         this.asks.retarget(from.id, to.id);
