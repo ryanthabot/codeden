@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runSync, syncOutputs } from "./upstream-sync.mjs";
 
@@ -139,5 +139,23 @@ describe("upstream sync", () => {
     expect(() => git(world.work, ["merge-base", "--is-ancestor", firstHead, "HEAD"])).not.toThrow();
     expect(readFileSync(join(world.work, "b.txt"), "utf8")).toBe("b\n");
     expect(readFileSync(join(world.work, "c.txt"), "utf8")).toBe("c\n");
+  });
+
+  it("packs the checked merge result as a bundle the merge job can fetch from the base", () => {
+    const world = setup();
+    commit(world.upstream, "upstream.txt", "official\n", "add the official file");
+    const result = sync(world);
+    expect(result.status).toBe("merged");
+    const checked = git(world.work, ["rev-parse", "HEAD"]);
+    const bundle = join(world.work, "sync.bundle");
+    // What the check job uploads: the checked commit, with our main as the prerequisite.
+    git(world.work, ["bundle", "create", bundle, "refs/heads/sync/upstream", `^${result.base}`]);
+
+    // What the merge job does: a fresh clone of our main, then fetch the checked commit.
+    const merge = join(dirname(world.work), "merge");
+    clone(world.origin, merge);
+    git(merge, ["fetch", bundle, "refs/heads/sync/upstream:refs/heads/sync/upstream"]);
+
+    expect(git(merge, ["rev-parse", "refs/heads/sync/upstream"])).toBe(checked);
   });
 });

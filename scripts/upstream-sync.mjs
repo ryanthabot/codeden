@@ -168,9 +168,10 @@ export function syncOutputs(result, prBodyPath) {
 
 /**
  * Merges official main into ours on the sync branch, in the repository at `cwd`. Never
- * pushes: the workflow pushes the branch plainly (no force) and runs the checks before
- * merging the pull request. Returns the outcome, the commits brought in, the pull request
- * body and a summary for the run page.
+ * pushes: the workflow checks the result first, then pushes the branch plainly (no force)
+ * and merges the pull request only if those checks passed.
+ * Returns the outcome, the commits brought in, the pull request body and a summary for the
+ * run page.
  */
 export function runSync({
   cwd = process.cwd(),
