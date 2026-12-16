@@ -300,6 +300,32 @@ describe("AutoRetry", () => {
     expect(sent).toHaveLength(0);
   });
 
+  it("supersedes the retry notice when a provider switch takes the turn over", async () => {
+    const id = newSession();
+    const turnId = failTurn(id, usage(new Date(Date.now() + 60_000).toISOString()));
+    await until(() => retry.pending().includes(id));
+    expect(notice(id, turnId)?.message).toMatch(/^Usage limit reached\./);
+    retry.hold(id, turnId);
+    expect(retry.pending()).not.toContain(id);
+    retry.takenOver(id, turnId);
+    expect(notice(id, turnId)?.message).toBe(
+      "The provider switch continued this turn, so the automatic retry was cancelled.",
+    );
+    await wait(50);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("reschedules the retry when the switch lets the turn go", async () => {
+    const id = newSession();
+    const turnId = failTurn(id, usage(new Date(Date.now() + 60_000).toISOString()));
+    await until(() => retry.pending().includes(id));
+    retry.hold(id, turnId);
+    expect(retry.pending()).not.toContain(id);
+    retry.release(id, turnId);
+    await until(() => retry.pending().includes(id));
+    expect(notice(id, turnId)?.message).toMatch(/^Usage limit reached\./);
+  });
+
   it("fails at once when switched off", async () => {
     settings = { ...settings, sessions: { ...settings.sessions, autoRetry: false } };
     const id = newSession();
