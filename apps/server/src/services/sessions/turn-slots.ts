@@ -134,6 +134,14 @@ export class TurnSlots {
     return this.held.delete(sessionId);
   }
 
+  /**
+   * A refused turn will not run after all (its session is gone, archived or has no work left):
+   * drop it from the line, so fairness and `waitingIds` count only turns that can still start.
+   */
+  forget(sessionId: string): void {
+    this.waiting.delete(sessionId);
+  }
+
   /** Turns running now, all projects or one. */
   heldTurns(projectId?: string): number {
     return projectId === undefined ? this.held.size : this.heldInProject(projectId);

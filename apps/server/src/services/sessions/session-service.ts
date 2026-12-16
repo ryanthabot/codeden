@@ -756,8 +756,15 @@ export class SessionService {
   resumeTurnWaiters(): void {
     for (const id of new Set([...this.turnWaiters, ...this.turns.waitingIds()])) {
       const found = this.deps.repo.find(id);
-      if (!found) {
+      // Gone, or read-only (an archived session or project): its turn will never run, so it
+      // leaves the line instead of capping a live project at half the limit forever.
+      if (
+        !found ||
+        inArchivedProject(this.deps.projects, found.session) ||
+        isArchivedRoleSession(found.session)
+      ) {
         this.turnWaiters.delete(id);
+        this.turns.forget(id);
         continue;
       }
       if (found.session.workspace?.waiting?.code === "turn") {
@@ -771,6 +778,7 @@ export class SessionService {
         void this.flushOutbox(id).catch(() => undefined);
       } else if (found.session.status !== "queued") {
         this.turnWaiters.delete(id);
+        this.turns.forget(id);
       }
     }
   }

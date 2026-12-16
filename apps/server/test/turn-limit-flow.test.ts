@@ -28,6 +28,10 @@ let freeMemory: number;
 /** Provider sessions opened, and turns sent to an open one. */
 let starts: number;
 let sends: number;
+/** Projects that are archived, as the services see them. */
+let archivedProjects: Set<string>;
+/** The shared turn limit the admission reads. */
+let turnLimit: number;
 
 const input = (text: string): UserInput => ({ text, attachments: [] });
 
@@ -36,8 +40,18 @@ beforeEach(() => {
   freeMemory = 64 * GiB;
   starts = 0;
   sends = 0;
+  archivedProjects = new Set();
+  turnLimit = 1;
+  const projects = {
+    get: (id: string) => {
+      const project = id === env.localProject.id ? env.localProject : env.githubProject;
+      return archivedProjects.has(id)
+        ? { ...project, archivedAt: "2026-12-01T00:00:00.000Z" }
+        : project;
+    },
+  } as unknown as ProjectService;
   slots = new TurnSlots({
-    limit: () => 1,
+    limit: () => turnLimit,
     availableMemory: async () => freeMemory,
     reserveBytes: () => 2 * GiB,
   });
@@ -62,7 +76,7 @@ beforeEach(() => {
   const tokens = new McpTokenStore(env.db.db);
   launcher = new SessionLauncher({
     repo: env.repo,
-    projects: { get: () => env.githubProject } as unknown as ProjectService,
+    projects,
     runner,
     inbox: env.inbox,
     home: env.dir,
@@ -73,7 +87,7 @@ beforeEach(() => {
   });
   sessions = new SessionService({
     repo: env.repo,
-    projects: { get: () => env.githubProject } as unknown as ProjectService,
+    projects,
     runner,
     inbox: env.inbox,
     launcher,
@@ -165,5 +179,40 @@ describe("one shared turn limit across projects (issue #4)", () => {
       workspace: { mode: "worktree" },
     });
     expect(starts).toBe(1);
+  });
+
+  it("drops a refused turn from the line once its project is archived", async () => {
+    turnLimit = 2;
+    // Two turns of project-1 take the whole limit of 2.
+    const first = env.addSession({ status: "starting", projectId: env.githubProject.id });
+    const second = env.addSession({ status: "starting", projectId: env.githubProject.id });
+    await launcher.launch(first.id, { input: input("one"), workspace: { mode: "worktree" } });
+    await launcher.launch(second.id, { input: input("two"), workspace: { mode: "worktree" } });
+    expect(starts).toBe(2);
+
+    // A message of project-2 is refused for a turn and not queued (its caller asked to reject).
+    const other = env.addSession({
+      status: "idle",
+      projectId: env.localProject.id,
+      cwd: join(env.dir, "other"),
+      worktreePath: null,
+    });
+    await expect(
+      sessions.send(other.id, { input: input("three"), whenBusy: "reject" }),
+    ).rejects.toThrow(/turn/i);
+    expect(sessions.hasOutbox(other.id)).toBe(false);
+
+    // Its project is archived: nothing will ever run that refused turn.
+    archivedProjects.add(env.localProject.id);
+
+    // A slot frees: the dead waiter must leave the waiting line.
+    env.repo.update(first.id, (s) => ({ ...s, status: "idle" }));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // project-1 is the only live project now: it may use the whole limit, not half.
+    const third = env.addSession({ status: "starting", projectId: env.githubProject.id });
+    await launcher.launch(third.id, { input: input("four"), workspace: { mode: "worktree" } });
+    expect(env.repo.get(third.id).status).toBe("running");
+    expect(starts).toBe(3);
   });
 });
