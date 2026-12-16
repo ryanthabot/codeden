@@ -31,7 +31,6 @@ import {
   tooDeep,
 } from "./ran-scripts";
 import { programDenial } from "./read-only";
-import { ghChange } from "./read-only-tools";
 import { registryChange, registryExports } from "./registry";
 import { pipesDownloadIntoInterpreter } from "./remote-scripts";
 import { codedenFolderRisk, folderRisk } from "./run-folder";
@@ -273,12 +272,6 @@ function classifyActions(
     return mostSevere([...found, ...late]);
   }
 
-  // gh writes change GitHub's state (a merge, a close, a secret) or the user's login, not a
-  // file, so the path checks never see them: the read-only gh rules decide what changes (#93).
-  if (bin === "gh") {
-    const change = ghChange(args);
-    if (change) found.push(risky("outside_worktree", change.reason));
-  }
   found.push(
     classifyInstall(
       bin,

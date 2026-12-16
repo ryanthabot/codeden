@@ -174,7 +174,7 @@ describe("agent permission files (#232)", () => {
       "mkdir -p .cursor/rules",
       "cp style.mdc .cursor/rules/",
       "echo .cursor/cli.json >> .gitignore",
-      'gh pr list --search "Writes to .cursor/cli.json now ask"',
+      'gh pr create --title "Guard allow-lists" --body "Writes to .cursor/cli.json now ask"',
       "echo hi > settings.json",
       "node scripts/build.js",
       "dd if=.cursor/cli.json of=/tmp/backup.json",

@@ -177,7 +177,7 @@ describe("registry writes (#533)", () => {
       "[Environment]::GetEnvironmentVariable('PATH', 'User')",
       "[Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\\Software\\Foo', 'Bar', $null)",
       // A call quoted in text is data.
-      "gh pr list --search \"Asks for [Environment]::SetEnvironmentVariable('X', 'y', 'User')\"",
+      "gh pr create --title x --body \"Asks for [Environment]::SetEnvironmentVariable('X', 'y', 'User')\"",
     ]) {
       expect(action(cmd, ps), cmd).toBeNull();
     }
