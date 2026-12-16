@@ -78,6 +78,8 @@ interface LimitHit {
   /** A Stop, an archive or a new message took the turn over while the switch decided. */
   cancelled?: boolean;
   reason: "usage_limit" | "provider_unavailable";
+  /** The message sent to the session when the failure arrived, to send again on a switch. */
+  first?: Sent;
 }
 
 /** How long a model that just failed as unavailable is skipped for (it may come back). */
@@ -126,8 +128,8 @@ export class RoleLimitSwitch {
   private readonly lastSent = new Map<string, Sent>();
   /** Notices for a new role session, shown in its first turn. */
   private readonly pending = new Map<string, { data: ProviderSwitchData; message: string }>();
-  /** The limit a switch under way acts on, by the session that hit it. */
-  private readonly hits = new Map<string, LimitHit>();
+  /** The limits that hit each session, in arrival order: every queued switch acts on its own. */
+  private readonly hits = new Map<string, LimitHit[]>();
   /** Messages waiting for every model's limit to reset, by session. */
   private readonly waiting = new Map<
     string,
@@ -171,22 +173,24 @@ export class RoleLimitSwitch {
         const kind = event.error.kind;
         if (kind !== "usage_limit" && kind !== "provider_unavailable") continue;
         if (!this.deps.settings.get().providers.autoSwitchOnLimit) continue;
-        this.hits.set(session.id, {
+        const hit: LimitHit = {
           retryAt: event.error.retryAt ?? null,
           at: { threadId: event.threadId, turnId: event.turnId },
           error: event.error,
           reason: kind,
-        });
+          first: this.lastSent.get(session.id),
+        };
+        this.rememberHit(session.id, hit);
         // Held before any await: the automatic retry must not send its continuation while this
         // switch is still deciding (a reset already past makes its timer due at once).
         this.deps.continuations?.hold(session.id, event.turnId);
         this.work = this.work
-          .then(() => this.run(session.id, event.turnId))
+          .then(() => this.run(session.id, event.turnId, hit))
           .catch((error) => {
             this.deps.continuations?.release(session.id, event.turnId);
             this.deps.log?.(`provider switch: ${errorMessage(error)}`);
           })
-          .finally(() => this.hits.delete(session.id));
+          .finally(() => this.forgetHit(session.id, hit));
       } else if (e.type === "session.updated") {
         // A stopped or archived session is not tried again when its limit resets (a new
         // message or Stop ends the wait, as it ends the automatic retry), and a switch still
@@ -299,7 +303,7 @@ export class RoleLimitSwitch {
    * it neither continues the turn later nor holds the switches after it. The hold ends exactly
    * once: `takenOver` when the switch continued the turn, `release` otherwise.
    */
-  private async run(sessionId: string, turnId: string): Promise<void> {
+  private async run(sessionId: string, turnId: string, hit: LimitHit): Promise<void> {
     const state = { abandoned: false };
     let timer: unknown;
     const timeout = new Promise<"timeout">((resolve) => {
@@ -310,7 +314,7 @@ export class RoleLimitSwitch {
     });
     try {
       const outcome = await Promise.race([
-        this.switch(sessionId, () => !state.abandoned).then((taken): "taken" | "released" =>
+        this.switch(sessionId, hit, () => !state.abandoned).then((taken): "taken" | "released" =>
           taken ? "taken" : "released",
         ),
         timeout,
@@ -334,11 +338,10 @@ export class RoleLimitSwitch {
   }
 
   /** Move the session on, and say whether it continued the failed turn itself. */
-  private async switch(sessionId: string, alive: () => boolean): Promise<boolean> {
+  private async switch(sessionId: string, hit: LimitHit, alive: () => boolean): Promise<boolean> {
     const found = this.deps.repo.find(sessionId);
     const session = found?.session;
-    const hit = this.hits.get(sessionId);
-    if (!session || !hit || this.givenUp(sessionId, hit)) return false;
+    if (!session || this.givenUp(sessionId, hit)) return false;
     const now = this.deps.now?.() ?? Date.now();
     const current: ModelTarget = { provider: session.provider, model: session.model };
     const earlier = found.startMeta?.fallback ?? null;
@@ -377,7 +380,7 @@ export class RoleLimitSwitch {
       next.model,
       next.effort,
     );
-    const first = this.lastSent.get(sessionId);
+    const first = hit.first;
     if (next.provider === session.provider) {
       if (!alive()) return false;
       await this.deps.sessions.update(session.id, { model: next.model, effort });
@@ -440,10 +443,7 @@ export class RoleLimitSwitch {
     session: Session,
     current: ModelTarget,
     fallback: ReturnType<typeof afterLimit>,
-    hit: {
-      at: TurnRef;
-      reason: "usage_limit" | "provider_unavailable";
-    },
+    hit: LimitHit,
   ): void {
     const now = this.deps.now?.() ?? Date.now();
     const unavailable = hit.reason === "provider_unavailable";
@@ -459,7 +459,7 @@ export class RoleLimitSwitch {
       ...(unavailable ? { cause: "provider_unavailable" as const } : {}),
     };
     this.notice(session.id, hit.at, data, this.text(data));
-    const first = this.lastSent.get(session.id);
+    const first = hit.first;
     this.cancelWaiting(session.id);
     if (!at) return;
     this.keepWait(session.id, first, at, fallback);
@@ -650,10 +650,25 @@ export class RoleLimitSwitch {
     });
   }
 
-  /** A Stop, an archive or a new message takes over the switch deciding the session's turn. */
+  /** Keep a limit with its session until its own switch is done (later ones must not replace it). */
+  private rememberHit(sessionId: string, hit: LimitHit): void {
+    const hits = this.hits.get(sessionId);
+    if (hits) hits.push(hit);
+    else this.hits.set(sessionId, [hit]);
+  }
+
+  /** Forget one handled limit; a later failure of the same session keeps its own. */
+  private forgetHit(sessionId: string, hit: LimitHit): void {
+    const hits = this.hits.get(sessionId);
+    if (!hits) return;
+    const at = hits.indexOf(hit);
+    if (at >= 0) hits.splice(at, 1);
+    if (hits.length === 0) this.hits.delete(sessionId);
+  }
+
+  /** A Stop, an archive or a new message takes over the switches deciding the session's turns. */
   private cancelSwitch(sessionId: string): void {
-    const hit = this.hits.get(sessionId);
-    if (hit) hit.cancelled = true;
+    for (const hit of this.hits.get(sessionId) ?? []) hit.cancelled = true;
   }
 
   /**
@@ -707,7 +722,8 @@ export class RoleLimitSwitch {
   moved(from: Session, to: Session, why: ReplaceReason): void {
     if (why !== "limit" && why !== "reset") return;
     if (sameTarget(from, to)) return;
-    const hit = this.hits.get(from.id);
+    // The switch under way is the session's oldest pending limit (they run in arrival order).
+    const hit = this.hits.get(from.id)?.[0];
     const data: ProviderSwitchData = {
       reason: why === "limit" ? (hit?.reason ?? "usage_limit") : "limit_reset",
       from: from.provider,

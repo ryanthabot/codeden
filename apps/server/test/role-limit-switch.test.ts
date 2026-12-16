@@ -127,13 +127,13 @@ function env(opts: {
   };
 }
 
-function failed(retryAt: string | null = later(60_000)): RawEventEnvelope {
+function failed(retryAt: string | null = later(60_000), turnId = "u1"): RawEventEnvelope {
   return {
     type: "agent.turn.failed",
     sessionId: "s1",
     payload: {
       threadId: "t1",
-      turnId: "u1",
+      turnId,
       error: { kind: "usage_limit", message: "limit", retryAt },
     },
   } as unknown as RawEventEnvelope;
@@ -177,6 +177,50 @@ describe("RoleLimitSwitch", () => {
     expect(e.meta()?.fallback?.limited["opencode::a"]).toBe(later(60_000));
     expect(e.appended.length).toBe(1);
     expect(e.inbox.length).toBe(0);
+  });
+
+  it("gives each of two overlapping limit failures its own hit and message", async () => {
+    const takenOver: string[] = [];
+    const released: string[] = [];
+    const second: UserInput = { text: "second", attachments: [], from: "codeden" };
+    let answer: (ids: string[]) => void = () => {};
+    let checks = 0;
+    const e = env({
+      settings: ["b", "c"],
+      providers: [provider("opencode", [{ id: "a" }, { id: "b" }, { id: "c" }])],
+      // The first switch is held on the readiness check while the second failure arrives.
+      ready: () =>
+        ++checks === 1
+          ? new Promise<string[]>((resolve) => (answer = resolve))
+          : Promise.resolve(["opencode"]),
+      continuations: {
+        hold: () => {},
+        takenOver: (id, turn) => void takenOver.push(`${id}:${turn}`),
+        release: (id, turn) => void released.push(`${id}:${turn}`),
+      },
+    });
+    e.switcher.sending(session(), input, "user");
+    e.switcher.onEvents([failed(later(60_000), "u1")]);
+    await settle();
+    // While the first switch decides, a second message goes out (CodeDen's own, so it doesn't
+    // cancel the switch) and its turn fails too.
+    e.switcher.sending(session(), second, "codeden");
+    e.switcher.onEvents([failed(later(120_000), "u2")]);
+    answer(["opencode"]);
+    await e.switcher.idle();
+    // Each failure sent its own turn's message again (the first switch must not resend the
+    // second turn's message) and continued its own turn.
+    expect(e.queued).toEqual([
+      { id: "s1", messages: [{ input, from: "user" }] },
+      { id: "s1", messages: [{ input: second, from: "codeden" }] },
+    ]);
+    expect(takenOver).toEqual(["s1:u1", "s1:u2"]);
+    expect(released).toEqual([]);
+    // Each failure moved the model on, one switch per failure.
+    expect(e.updates).toEqual([
+      { id: "s1", req: { model: "b", effort: null } },
+      { id: "s1", req: { model: "c", effort: null } },
+    ]);
   });
 
   it("does nothing for a sign-in error", async () => {
