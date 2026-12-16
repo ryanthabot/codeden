@@ -1,3 +1,5 @@
+import { errorMessage } from "../errors";
+
 /**
  * Outcome of one wake attempt. `busy` retries with backoff (the debounce, doubling up to
  * `maxRetryMs`) at most `maxBusyRetries` times; `empty` drops the request.
@@ -28,6 +30,8 @@ export interface WakeSchedulerOptions {
   clearTimer?: (handle: unknown) => void;
   /** Called once when the loop guard starts holding wakes back for a target. */
   onSuppressed?: (key: string, until: number) => void;
+  /** Called when an unexpected failure drops a wake (its notices wait for the next one). */
+  log?: (message: string) => void;
 }
 
 interface Pending {
@@ -53,8 +57,8 @@ interface Pending {
 export class WakeScheduler {
   private readonly pending = new Map<string, Pending>();
   private readonly history = new Map<string, number[]>();
-  private readonly opts: Required<Omit<WakeSchedulerOptions, "onSuppressed" | "onGaveUp">> &
-    Pick<WakeSchedulerOptions, "onSuppressed" | "onGaveUp">;
+  private readonly opts: Required<Omit<WakeSchedulerOptions, "onSuppressed" | "onGaveUp" | "log">> &
+    Pick<WakeSchedulerOptions, "onSuppressed" | "onGaveUp" | "log">;
 
   constructor(
     private readonly fire: (key: string) => Promise<WakeResult>,
@@ -72,6 +76,7 @@ export class WakeScheduler {
       setTimer: opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms)),
       clearTimer: opts.clearTimer ?? ((h) => clearTimeout(h as NodeJS.Timeout)),
       onSuppressed: opts.onSuppressed,
+      log: opts.log,
     };
   }
 
@@ -156,6 +161,19 @@ export class WakeScheduler {
   private async run(key: string): Promise<void> {
     const entry = this.pending.get(key);
     if (!entry || entry.firing) return;
+    try {
+      await this.attempt(key, entry);
+    } catch (error) {
+      // A throw outside fire()'s own try/catch (the loop-guard pre-check, a callback,
+      // recordWake or the re-arm): drop the wake instead of rejecting unhandled, which would
+      // stop the server. Its notices stay stored for the target's next message or notice.
+      if (this.pending.get(key) === entry) this.pending.delete(key);
+      this.opts.log?.(`wake for ${key} failed: ${errorMessage(error)}`);
+    }
+  }
+
+  /** One wake attempt; `run` catches whatever it throws outside `fire`. */
+  private async attempt(key: string, entry: Pending): Promise<void> {
     if (!this.allowed(key)) {
       const until = this.freeAt(key);
       if (!entry.suppressed) this.opts.onSuppressed?.(key, until);

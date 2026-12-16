@@ -51,6 +51,72 @@ describe("redactAndCount: token shapes", () => {
     expect(hide(`Key:\n${pem}\nDone`)).toBe(`Key:\n${REDACTED}\nDone`);
   });
 
+  it("hides an armored PGP private key block", () => {
+    const body = rep("lQOYBG", 12);
+    const pgp = [
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+      "",
+      body,
+      "=AbCd",
+      "-----END PGP PRIVATE KEY BLOCK-----",
+    ].join("\n");
+    expect(hide(`Key:\n${pgp}\nDone`)).toBe(`Key:\n${REDACTED}\nDone`);
+    const cut = ["-----BEGIN PGP PRIVATE KEY BLOCK-----", "", body].join("\n");
+    expect(hide(cut)).toBe(REDACTED);
+    // A PGP public key block is not a secret.
+    const publicKey = [
+      "-----BEGIN PGP PUBLIC KEY BLOCK-----",
+      "",
+      body,
+      "-----END PGP PUBLIC KEY BLOCK-----",
+    ].join("\n");
+    expect(redactAndCount(publicKey)).toEqual({ text: publicKey, count: 0 });
+  });
+
+  it("hides a truncated armored PGP private key with armor header lines", () => {
+    const body = rep("lQOYBG", 12);
+    // No END line: the armor headers and the blank line sit between BEGIN and the base64 body.
+    const cut = [
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+      "Version: GnuPG v2",
+      "Comment: https://example.com",
+      "",
+      body,
+    ].join("\n");
+    const r = redactAndCount(`Key:\n${cut}`);
+    expect(r.text).toBe(`Key:\n${REDACTED}`);
+    expect(r.count).toBe(1);
+    // A complete block with the same headers is still hidden whole, through its END line.
+    const full = `${cut}\n=AbCd\n-----END PGP PRIVATE KEY BLOCK-----`;
+    expect(hide(`Key:\n${full}\nDone`)).toBe(`Key:\n${REDACTED}\nDone`);
+  });
+
+  it("hides a legacy armored PGP secret key block", () => {
+    const body = rep("lQOYBG", 12);
+    const pgp = [
+      "-----BEGIN PGP SECRET KEY BLOCK-----",
+      "",
+      body,
+      "=AbCd",
+      "-----END PGP SECRET KEY BLOCK-----",
+    ].join("\n");
+    expect(hide(`Key:\n${pgp}\nDone`)).toBe(`Key:\n${REDACTED}\nDone`);
+    // Truncated, with armor header lines: the headers, blank line and base64 body are hidden.
+    const cut = [
+      "-----BEGIN PGP SECRET KEY BLOCK-----",
+      "Version: GnuPG v2",
+      "Comment: exported",
+      "",
+      body,
+    ].join("\n");
+    const r = redactAndCount(`Key:\n${cut}`);
+    expect(r.text).toBe(`Key:\n${REDACTED}`);
+    expect(r.count).toBe(1);
+    // A complete block with the same headers is hidden whole, through its END line.
+    const full = `${cut}\n=AbCd\n-----END PGP SECRET KEY BLOCK-----`;
+    expect(hide(`Key:\n${full}\nDone`)).toBe(`Key:\n${REDACTED}\nDone`);
+  });
+
   it("hides exact known values, such as the install token", () => {
     const install = rep("f00d", 16);
     const r = redactAndCount(`curl -H "x-token: ${install}" && echo ${install}`, {
@@ -118,6 +184,33 @@ describe("redactAndCount: KEY=value", () => {
     for (const [input, output] of lines) expect(hide(input as string), input).toBe(output);
   });
 
+  it("hides options with underscore spellings and key flags (--api_key, --secret_key)", () => {
+    const lines = [
+      ["--api-key abc123def", `--api-key ${REDACTED}`],
+      ["--api_key abc123def", `--api_key ${REDACTED}`],
+      ["--access-key abc123def", `--access-key ${REDACTED}`],
+      ["--access_key abc123def", `--access_key ${REDACTED}`],
+      ["--client-secret abc123def", `--client-secret ${REDACTED}`],
+      ["--client_secret abc123def", `--client_secret ${REDACTED}`],
+      ["--auth-token abc123def", `--auth-token ${REDACTED}`],
+      ["--auth_token abc123def", `--auth_token ${REDACTED}`],
+      ["--secret-key abc123def", `--secret-key ${REDACTED}`],
+      ["--secret_key abc123def", `--secret_key ${REDACTED}`],
+      ["--private-key abc123def", `--private-key ${REDACTED}`],
+      ["--private_key abc123def", `--private_key ${REDACTED}`],
+      ["--api_key=abc123def", `--api_key=${REDACTED}`],
+      ["--client_secret=abc123def", `--client_secret=${REDACTED}`],
+      ["--auth_token=abc123def", `--auth_token=${REDACTED}`],
+      ["--access_key=abc123def", `--access_key=${REDACTED}`],
+      ["--secret_key=abc123def", `--secret_key=${REDACTED}`],
+      ["--private_key=abc123def", `--private_key=${REDACTED}`],
+    ];
+    for (const [input, output] of lines) expect(hide(input as string), input).toBe(output);
+    for (const plain of ["--secret-scanning enabled", "--keyboard us", "--tokenizer fast"]) {
+      expect(redactAndCount(plain), plain).toEqual({ text: plain, count: 0 });
+    }
+  });
+
   it("counts each hidden value once, and a second pass changes nothing", () => {
     const text = `GITHUB_TOKEN=ghp_${rep("A1b2C3d4", 5)} API_KEY=abc123`;
     const once = redactAndCount(text);
@@ -178,6 +271,83 @@ describe("redactAndCount: no false positives", () => {
       "Note: this is fine. Key: value",
     ]) {
       expect(redactAndCount(plain), plain).toEqual({ text: plain, count: 0 });
+    }
+  });
+
+  it("keeps stack-frame line and column numbers", () => {
+    for (const frame of [
+      "    at token.ts:123:45",
+      "    at password.ts:10:2",
+      "    at auth.ts:123:45",
+      "    at Object.<anonymous> (/app/src/token.ts:123:45)",
+      "    at C:\\app\\token.ts:123:45",
+      "Error: boom\n    at token.ts:1234567\n    at async Promise.all (index 0)",
+    ]) {
+      expect(redactAndCount(frame), frame).toEqual({ text: frame, count: 0 });
+    }
+    // A location doesn't stop a secret-named key elsewhere from hiding its value.
+    expect(hide("GITHUB_TOKEN=abc")).toBe(`GITHUB_TOKEN=${REDACTED}`);
+    expect(hide("token: abc123")).toBe(`token: ${REDACTED}`);
+    expect(hide("password: hunter2")).toBe(`password: ${REDACTED}`);
+    expect(hide("token: 1234567")).toBe(`token: ${REDACTED}`);
+  });
+
+  it("hides a numeric secret under a dotted key instead of reading it as a location", () => {
+    // `db.password: 123456` is a config value, not a stack frame, even though the key has a dot.
+    for (const [input, output] of [
+      ["db.password: 123456", `db.password: ${REDACTED}`],
+      ["spring.datasource.password: 1234", `spring.datasource.password: ${REDACTED}`],
+      ["api.token: 1234567", `api.token: ${REDACTED}`],
+      ["secret.key: 1234567", `secret.key: ${REDACTED}`],
+    ]) {
+      expect(hide(input as string), input).toBe(output);
+    }
+    // A key that is a file name still makes a bare number a line number.
+    for (const frame of [
+      "    at token.ts:123",
+      "    at token.ts:123:45",
+      "    at token.ts:1234567",
+      "    at password.js:1234567",
+    ]) {
+      expect(redactAndCount(frame), frame).toEqual({ text: frame, count: 0 });
+    }
+  });
+
+  it("keeps a stack frame's line number when the file has a long extension", () => {
+    // A file name can carry a secret word and an extension over five letters.
+    for (const frame of [
+      "    at auth.svelte:1234",
+      "    at token.service:1234",
+      "    at /app/src/auth.svelte:1234",
+      "    at Object.<anonymous> (/app/src/token.service:1234)",
+    ]) {
+      expect(redactAndCount(frame), frame).toEqual({ text: frame, count: 0 });
+    }
+    // A dotted key whose last word names a secret is still a config entry, not a file.
+    for (const [input, output] of [
+      ["db.password: 123456", `db.password: ${REDACTED}`],
+      ["api.token: 123456", `api.token: ${REDACTED}`],
+      ["token: 123456", `token: ${REDACTED}`],
+    ]) {
+      expect(hide(input as string), input).toBe(output);
+    }
+  });
+
+  it("hides a numeric secret under a dotted key with a long non-secret last word", () => {
+    // `token.generation` is a config key, not a file name: `generation` is not an extension.
+    for (const [input, output] of [
+      ["token.generation: 123456", `token.generation: ${REDACTED}`],
+      ["password.generation: 42", `password.generation: ${REDACTED}`],
+    ]) {
+      expect(hide(input as string), input).toBe(output);
+    }
+    // A file name still makes a bare number a line number.
+    for (const frame of [
+      "    at token.ts:123",
+      "    at auth.svelte:1234",
+      "    at token.service:1234",
+    ]) {
+      expect(redactAndCount(frame), frame).toEqual({ text: frame, count: 0 });
     }
   });
 

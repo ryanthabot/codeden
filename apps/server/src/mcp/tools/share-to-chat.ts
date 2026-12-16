@@ -9,6 +9,9 @@ import { remoteWorkspaceFs } from "../../services/workspace-fs/workspace-fs";
 import { defineTool, ToolError } from "../define";
 import { postSharedArtifact } from "../transcript";
 
+/** The most characters a base64 image of `MAX_ATTACHMENT_BYTES` can take: 4 per 3 bytes. */
+const MAX_IMAGE_BASE64_CHARS = Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4;
+
 const MEDIA_TYPES: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -35,7 +38,7 @@ export const shareToChat = defineTool({
   input: z
     .object({
       path: z.string().min(1).optional(),
-      imageBase64: z.string().min(1).optional(),
+      imageBase64: z.string().min(1).max(MAX_IMAGE_BASE64_CHARS).optional(),
       mediaType: z.string().optional().describe("e.g. image/png; needed with imageBase64"),
       name: z.string().max(200).optional(),
       caption: z.string().max(1_000).optional(),
@@ -79,7 +82,13 @@ export const shareToChat = defineTool({
       mediaType =
         input.mediaType ?? MEDIA_TYPES[extname(real).toLowerCase()] ?? "application/octet-stream";
     } else {
-      bytes = Buffer.from(input.imageBase64 ?? "", "base64");
+      const imageBase64 = input.imageBase64 ?? "";
+      // The encoded length is checked before decoding: the request already carried this
+      // string, and decoding it would allocate a second buffer of its size (the schema caps
+      // it too, but the handler may be called directly).
+      if (imageBase64.length > MAX_IMAGE_BASE64_CHARS)
+        throw new ToolError("Image is larger than 20 MB");
+      bytes = Buffer.from(imageBase64, "base64");
       if (bytes.length === 0) throw new ToolError("imageBase64 is empty or not base64");
       if (bytes.length > MAX_ATTACHMENT_BYTES) throw new ToolError("Image is larger than 20 MB");
       mediaType = input.mediaType ?? "image/png";

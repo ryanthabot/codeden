@@ -3,6 +3,7 @@ import {
   type GitHubRepo,
   GithubPr,
   githubPrId,
+  redactAndCount,
   type Session,
 } from "@codeden/contracts";
 import type { EventStore } from "../../events/store";
@@ -15,6 +16,7 @@ import { sessionWorkdir } from "../sessions/workdir";
 import type { GithubClient } from "./client";
 import { diffPr } from "./diff";
 import { type FetchedPr, fetchPullRequests, toGithubPr } from "./graphql";
+import { sessionLabel } from "./session-label";
 import type { GithubStore } from "./store";
 
 /** What `create_pull_request` asks for. */
@@ -49,22 +51,32 @@ export interface PullRequestDeps extends RunnerDeps {
   repo: SessionRepo;
   /** Brokers the push credential for a runner that doesn't share this disk (§9.2). */
   git?: GitBroker;
+  /** CodeDen's install token: agent-written PR text is redacted against it (§15). */
+  installToken?: string;
 }
 
 const SESSION_MARKER = "<!-- codeden:session=";
 
-/** The PR body: the agent's text, `Fixes #N`, and a footer naming the CodeDen session. */
-export function pullRequestBody(text: string, issue: number | null, session: Session): string {
-  const parts = [text.trim()];
+/**
+ * The PR body: the agent's text, `Fixes #N`, and a footer naming the CodeDen session. The text is
+ * agent-written and stays on GitHub, so it is redacted first (#262, #277); the issue link is
+ * detected from the original text, before redaction.
+ */
+export function pullRequestBody(
+  text: string,
+  issue: number | null,
+  session: Session,
+  knownSecrets: readonly string[] = [],
+): string {
+  const parts = [redactAndCount(text, { known: knownSecrets }).text.trim()];
   if (
     issue &&
     !new RegExp(`\\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\\s+#${issue}\\b`, "i").test(text)
   ) {
     parts.push(`Fixes #${issue}`);
   }
-  const label = session.title ? `${session.title} (\`${session.id}\`)` : `\`${session.id}\``;
   parts.push(
-    `---\n<sub>Opened by CodeDen session ${label}</sub>\n${SESSION_MARKER}${session.id} -->`,
+    `---\n<sub>Opened by CodeDen session ${sessionLabel(session)}</sub>\n${SESSION_MARKER}${session.id} -->`,
   );
   return parts.filter(Boolean).join("\n\n");
 }
@@ -121,20 +133,29 @@ export async function createPullRequest(
       "same_branch",
     );
   }
+  // The agent writes the title, body and commit message, and they stay on GitHub and in the
+  // repository's history: redact them before they leave the app (#262). The install token is a
+  // known secret: it is random with no key or shape around it, so only this masks it (#277).
+  const knownSecrets = deps.installToken ? [deps.installToken] : [];
+  const title = redactAndCount(input.title, { known: knownSecrets }).text;
+  const commitMessage =
+    input.commitMessage === undefined
+      ? undefined
+      : redactAndCount(input.commitMessage, { known: knownSecrets }).text;
 
   let commit: string | null = null;
   const runner = runnerForSession(deps, session.id);
   try {
     const status = await runner.request({ name: "git.status", cwd }, 30_000);
     if (status.files.length > 0) {
-      if (!input.commitMessage) {
+      if (!commitMessage) {
         throw badRequest(
           `There are ${status.files.length} uncommitted change(s). Commit them first or pass commitMessage.`,
           "uncommitted_changes",
         );
       }
       commit = (
-        await runner.request({ name: "git.commit", cwd, message: input.commitMessage }, 5 * 60_000)
+        await runner.request({ name: "git.commit", cwd, message: commitMessage }, 5 * 60_000)
       ).commit;
     }
     // A runner in a sandbox gets the token for this push only (§9.2); others use their own git.
@@ -163,8 +184,10 @@ export async function createPullRequest(
         owner: repo.owner,
         repo: repo.repo,
         pull_number: existing.number,
-        title: input.title,
-        ...(input.body !== undefined ? { body: pullRequestBody(input.body, issue, session) } : {}),
+        title,
+        ...(input.body !== undefined
+          ? { body: pullRequestBody(input.body, issue, session, knownSecrets) }
+          : {}),
       }),
     );
   } else {
@@ -172,8 +195,8 @@ export async function createPullRequest(
       octokit.rest.pulls.create({
         owner: repo.owner,
         repo: repo.repo,
-        title: input.title,
-        body: pullRequestBody(input.body ?? "", issue, session),
+        title,
+        body: pullRequestBody(input.body ?? "", issue, session, knownSecrets),
         head: branch,
         base,
         draft: input.draft ?? false,

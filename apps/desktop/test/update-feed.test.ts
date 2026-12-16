@@ -16,7 +16,7 @@ async function versionHelpers(): Promise<VersionHelpers> {
 /** Where the official CodeDen builds are published. */
 const OFFICIAL = { owner: "leonvanzyl", repo: "codeden" };
 /** Where this build's releases go (this repository's origin). */
-const OURS = { owner: "MylesThePro1", repo: "codeden" };
+const OURS = { owner: "ryanthabot", repo: "codeden" };
 
 type PublishTarget = {
   provider: string;

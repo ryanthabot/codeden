@@ -249,6 +249,8 @@ frame median 6 ms, p90 10 ms at the default 15 fps cap, ~8 KB per 1280x800 JPEG 
 - `evaluate` accepts an expression or function source (functions are called). It is
   CSP-safe, times out (5 s), caps the JSON result (20,000 chars) and can be disabled with
   `new BrowserManager({ evaluate: { enabled: false } })`.
-- Navigation refuses `edge://`, `chrome://`, `devtools://` and `javascript:` URLs.
+- Navigation allows only http(s): `file:`, `data:`, `about:`, `edge://`, `chrome://`,
+  `devtools://` and `javascript:` URLs are refused. The browser runs as the user with no
+  folder restriction, so a local file URL would read anything on the machine.
 - Shutdown closes every context, closes the browser, then `killTree`s the browser pid if
   anything survived.

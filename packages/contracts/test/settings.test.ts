@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { CustomModel, defaultSettings, ModelRef, Settings, speechExcerpt } from "../src";
+import {
+  CustomModel,
+  defaultSettings,
+  incomeGoalProgress,
+  ModelRef,
+  Settings,
+  speechExcerpt,
+} from "../src";
 
 describe("Settings.providers.disabled", () => {
   it("defaults to none, round-trips provider ids and rejects malformed ones", () => {
@@ -180,5 +187,69 @@ describe("Settings.sessions", () => {
     expect(Settings.parse({}).sessions.maxConcurrentTurns).toBe("auto");
     expect(Settings.safeParse({ sessions: { maxConcurrentTurns: 0 } }).success).toBe(false);
     expect(Settings.safeParse({ sessions: { maxConcurrentTurns: "many" } }).success).toBe(false);
+  });
+});
+
+describe("Settings.incomeGoal", () => {
+  it("defaults to unset fields", () => {
+    const ig = defaultSettings().incomeGoal;
+    expect(ig.amount).toBeNull();
+    expect(ig.period).toBe("monthly");
+    expect(ig.currency).toBe("USD");
+    expect(ig.currentValue).toBeNull();
+    expect(ig.lastUpdatedAt).toBeNull();
+    expect(ig.staleAfterDays).toBe(30);
+  });
+});
+
+describe("incomeGoalProgress", () => {
+  const base = {
+    amount: 1000,
+    period: "monthly" as const,
+    currency: "USD",
+    sourceLabel: "Manual",
+    currentValue: 250,
+    lastUpdatedAt: new Date("2026-01-01T00:00:00.000Z").toISOString(),
+    staleAfterDays: 30,
+  };
+
+  it("reports unset when no goal amount", () => {
+    expect(incomeGoalProgress({ ...base, amount: null })).toEqual({ state: "unset" });
+    expect(incomeGoalProgress({ ...base, amount: 0 })).toEqual({ state: "unset" });
+  });
+
+  it("reports unknown when source is missing", () => {
+    const r1 = incomeGoalProgress(
+      { ...base, currentValue: null },
+      Date.parse("2026-01-05T00:00:00.000Z"),
+    );
+    expect(r1.state).toBe("unknown");
+    if (r1.state === "unknown") expect(r1.reason).toBe("missing");
+    const r2 = incomeGoalProgress(
+      { ...base, lastUpdatedAt: null },
+      Date.parse("2026-01-05T00:00:00.000Z"),
+    );
+    expect(r2.state).toBe("unknown");
+    if (r2.state === "unknown") expect(r2.reason).toBe("missing");
+  });
+
+  it("reports unknown when source is stale", () => {
+    const now = Date.parse("2026-02-15T00:00:00.000Z");
+    const r = incomeGoalProgress({ ...base }, now);
+    expect(r.state).toBe("unknown");
+    if (r.state === "unknown") expect(r.reason).toBe("stale");
+  });
+
+  it("computes progress when source is fresh", () => {
+    const now = Date.parse("2026-01-10T00:00:00.000Z");
+    const r = incomeGoalProgress({ ...base }, now);
+    expect(r.state).toBe("ok");
+    if (r.state === "ok") {
+      expect(r.current).toBe(250);
+      expect(r.goal).toBe(1000);
+      expect(r.remaining).toBe(750);
+      expect(r.percent).toBe(25);
+      expect(r.sourceLabel).toBe("Manual");
+    }
   });
 });
