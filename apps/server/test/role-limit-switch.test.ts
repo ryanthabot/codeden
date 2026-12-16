@@ -39,6 +39,8 @@ function env(opts: {
   ready?: () => Promise<string[]>;
   /** Whether a session update fails now (the runner is away or draining). */
   failUpdate?: () => boolean;
+  /** Whether a message is on its way to the runner now (default: no). */
+  delivering?: () => boolean;
   continuations?: {
     hold: (sessionId: string, turnId: string) => void;
     takenOver: (sessionId: string, turnId: string) => void;
@@ -97,6 +99,7 @@ function env(opts: {
         return current;
       },
       adoptQueued: (id: string, messages: unknown) => void queued.push({ id, messages }),
+      isDelivering: () => opts.delivering?.() ?? false,
     } as never,
     ...(opts.continuations && { continuations: opts.continuations }),
     ready: opts.ready ?? (async () => ["opencode"]),
@@ -531,6 +534,30 @@ describe("RoleLimitSwitch", () => {
     expect(released).toEqual(["s1:u1"]);
     // Its message is not lost: it goes back in the session's queue.
     expect(e.queued).toEqual([{ id: "s1", messages: [{ input, from: "user" }] }]);
+  });
+
+  it("does not queue the message again while it is still being delivered", async () => {
+    const released: string[] = [];
+    const e = env({
+      providers: [provider("opencode", [{ id: "a" }]), provider("other", [{ id: "x" }])],
+      settings: [{ provider: "other", model: "x" }],
+      ready: async () => ["opencode", "other"],
+      // The failed turn's message is still on its way to the runner (the turn failed before
+      // its delivery resolved): the fallback is refused for it.
+      delivering: () => true,
+      continuations: {
+        hold: () => {},
+        takenOver: () => {},
+        release: (id, turn) => void released.push(`${id}:${turn}`),
+      },
+    });
+    e.switcher.sending(session(), input, "user");
+    e.switcher.onEvents([failed()]);
+    await e.switcher.idle();
+    expect(e.fallBack).toHaveBeenCalled();
+    expect(released).toEqual(["s1:u1"]);
+    // That delivery already carries the message: queueing it again would send it twice.
+    expect(e.queued).toEqual([]);
   });
 
   it("does not continue the turn when the switch finishes after its timeout", async () => {

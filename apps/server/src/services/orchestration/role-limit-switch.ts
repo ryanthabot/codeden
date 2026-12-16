@@ -45,7 +45,7 @@ export interface RoleLimitSwitchDeps {
   /** The home runner: only a provider it loaded can take a role over. */
   runner: Pick<RunnerPort, "providers">;
   /** Sending a message again on the same session, and changing its model in place. */
-  sessions: Pick<SessionService, "update" | "adoptQueued">;
+  sessions: Pick<SessionService, "update" | "adoptQueued" | "isDelivering">;
   /**
    * Who continues a failed turn. The switch holds the turn while it decides (its readiness
    * check and model update are asynchronous), then says whether it took it over or not, so the
@@ -423,6 +423,11 @@ export class RoleLimitSwitch {
     // The fallback retires the role session and sends the failed turn's message to the new
     // one: once the timeout (or a Stop, or a new message) released the turn, it must not.
     const canAct = () => alive() && !hit.cancelled;
+    // Whether `first` is still on its way to the runner: that delivery already carries it, so
+    // a refused fallback must not queue it again (the agent would get it twice). Read before
+    // the call: `fallBack` refuses a delivering session, and the delivery may end while it
+    // resolves.
+    const delivering = this.deps.sessions.isDelivering(sessionId);
     const created = await this.deps.roles.fallBack(
       session,
       { provider: next.provider, model: next.model, effort, fallback, first },
@@ -434,7 +439,7 @@ export class RoleLimitSwitch {
     // session's queue, and the turn is released to the automatic retry instead of reported
     // as taken over.
     if (!created) {
-      if (first) this.deps.sessions.adoptQueued(sessionId, [first]);
+      if (first && !delivering) this.deps.sessions.adoptQueued(sessionId, [first]);
       return false;
     }
     this.lastSent.delete(sessionId);
