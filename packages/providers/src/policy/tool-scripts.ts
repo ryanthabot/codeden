@@ -1,6 +1,6 @@
 import { binName, unwrap } from "./command-words";
 import { type DeleteContext, listedPaths } from "./deletes";
-import { GIT_GLOBAL_VALUED } from "./git";
+import { GIT_GLOBAL_VALUED, pushPrograms } from "./git";
 import type { InlineScript } from "./inline-scripts";
 import { readFd, readFind, xargsCommand } from "./search-runs";
 import type { SimpleCommand } from "./shell";
@@ -146,6 +146,11 @@ function gitScripts(cmd: SimpleCommand, args: string[]): InlineScript[] {
           ? value.join("=")
           : short?.[1];
     if (given) out.push(line(given, expands(cmd, given)));
+  }
+  // `--exec`/`--receive-pack` name the program git runs as push's receive-pack side; with a
+  // local-path remote it runs on this machine.
+  if (sub === "push") {
+    for (const program of pushPrograms(rest)) out.push(line(program, expands(cmd, program)));
   }
   if (sub === "bisect" && rest[0] === "run" && rest.length > 1) out.push(ran(cmd, rest.slice(1)));
   if (sub === "submodule" && rest.includes("foreach")) {

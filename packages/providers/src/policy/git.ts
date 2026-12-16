@@ -143,6 +143,8 @@ interface PushArgs {
   long: string[];
   /** The remote and refspecs: everything that is not an option or an option's value. */
   operands: string[];
+  /** The programs `--exec`/`--receive-pack` name, in order. */
+  programs: string[];
 }
 
 /**
@@ -153,6 +155,7 @@ function parsePushArgs(args: string[]): PushArgs {
   const short = new Set<string>();
   const long: string[] = [];
   const operands: string[] = [];
+  const programs: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i] as string;
     if (arg === "--") {
@@ -160,10 +163,15 @@ function parsePushArgs(args: string[]): PushArgs {
       break;
     }
     if (arg.startsWith("--")) {
-      const name = (arg.slice(2).split("=")[0] ?? "").toLowerCase();
+      const [raw = "", ...inline] = arg.slice(2).split("=");
+      const name = raw.toLowerCase();
       long.push(name);
       const valued = PUSH_VALUED_LONG.filter((option) => option.startsWith(name));
-      if (!arg.includes("=") && valued.length === 1) i += 1;
+      if (valued.length === 1) {
+        const value = inline.length > 0 ? inline.join("=") : args[i + 1];
+        if ((valued[0] === "exec" || valued[0] === "receive-pack") && value) programs.push(value);
+        if (inline.length === 0) i += 1;
+      }
     } else if (arg.startsWith("-") && arg.length > 1) {
       const letters = arg.slice(1).toLowerCase();
       for (let j = 0; j < letters.length; j += 1) {
@@ -178,7 +186,16 @@ function parsePushArgs(args: string[]): PushArgs {
       operands.push(arg);
     }
   }
-  return { short, long, operands };
+  return { short, long, operands, programs };
+}
+
+/**
+ * The programs `git push <args>` runs as its receive-pack side: the values of `--exec` and
+ * `--receive-pack`, git's long-option abbreviations included. A local-path remote runs that
+ * program on this machine, so the classifier judges it like a command line.
+ */
+export function pushPrograms(args: string[]): string[] {
+  return parsePushArgs(args).programs;
 }
 
 /**

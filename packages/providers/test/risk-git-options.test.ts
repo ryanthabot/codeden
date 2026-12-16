@@ -86,6 +86,31 @@ describe("git -c aliases", () => {
   });
 });
 
+describe("git push --exec and --receive-pack", () => {
+  /**
+   * #263: both name the program git runs as push's receive-pack side (on this machine for a
+   * local-path remote), so its value is judged like a command, not skipped as an option value.
+   */
+  it("judges the program they name, in both forms and their abbreviations", () => {
+    for (const command of [
+      "git push --exec='rm -rf /other' origin HEAD",
+      "git push --exec 'rm -rf /other' origin HEAD",
+      "git push --receive-pack='rm -rf /other' origin HEAD",
+      "git push --receive-pack 'rm -rf /other' origin HEAD",
+      "git push --ex='rm -rf /other' origin HEAD",
+      "git push --rece='rm -rf /other' origin HEAD",
+    ]) {
+      expect(action(command, mine), command).toBe("outside_worktree");
+    }
+    expect(action('git push --exec "$CMD" origin HEAD', mine)).not.toBeNull();
+  });
+
+  it("keeps a push of the session's own branch safe with a harmless program", () => {
+    expect(action("git push origin HEAD", mine)).toBeNull();
+    expect(action("git push --exec=git-receive-pack origin HEAD", mine)).toBeNull();
+  });
+});
+
 describe("git long-option prefixes", () => {
   it("reads the unambiguous prefixes git accepts", () => {
     expect(action("git branch --del --forc b")).toBe("git_destructive");
