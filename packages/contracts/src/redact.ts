@@ -295,9 +295,9 @@ const RULES: readonly Rule[] = [
     /-----BEGIN [A-Z0-9 ]*(?:PRIVATE|SECRET) KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S]){0,16384}?-----END [A-Z0-9 ]*(?:PRIVATE|SECRET) KEY(?: BLOCK)?-----|(?:\r?\n[ \t>]*[A-Za-z][A-Za-z0-9-]*:[^\r\n]*)*(?:\r?\n[ \t>]*(?:[A-Za-z0-9+/=]+[ \t]*)?)*)/g,
     whole,
   ),
-  // https://user:password@host
+  // https://user:password@host, and the password-only form redis://:password@host
   regexRule(
-    /\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/:@]+:[^\s/@]+@/gi,
+    /\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/:@]*:[^\s/@]+@/gi,
     (mask, _match, [scheme = ""]) => `${scheme}${mask}@`,
   ),
   // Authorization: Bearer <token>, "authorization": "token <token>"

@@ -117,6 +117,20 @@ describe("redactAndCount: token shapes", () => {
     expect(hide(`Key:\n${full}\nDone`)).toBe(`Key:\n${REDACTED}\nDone`);
   });
 
+  it("hides a password-only URL (redis://:password@host)", () => {
+    const passwordOnly = redactAndCount("redis://:hunter2@cache.local:6379");
+    expect(passwordOnly.text).toBe(`redis://${REDACTED}@cache.local:6379`);
+    expect(passwordOnly.count).toBe(1);
+    expect(hide("mongodb://:s3cret@mongo:27017/db")).toBe(`mongodb://${REDACTED}@mongo:27017/db`);
+    // With a user name, both parts still go.
+    expect(hide("postgres://user:hunter2@db:5432/x")).toBe(`postgres://${REDACTED}@db:5432/x`);
+    expect(hide("https://user:hunter2@example.com/x")).toBe(`https://${REDACTED}@example.com/x`);
+    // A URL without credentials stays as it is (a port after the host is not one).
+    for (const url of ["https://example.com/a:b", "https://example.com:8080/a"]) {
+      expect(redactAndCount(url), url).toEqual({ text: url, count: 0 });
+    }
+  });
+
   it("hides exact known values, such as the install token", () => {
     const install = rep("f00d", 16);
     const r = redactAndCount(`curl -H "x-token: ${install}" && echo ${install}`, {
