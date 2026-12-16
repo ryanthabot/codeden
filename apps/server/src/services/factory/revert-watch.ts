@@ -11,7 +11,9 @@ import { regressionInboxId, stillRedPausePrefix } from "./revert-blocked";
  *   inbox item becomes "<branch> is red or unverified after revert #N: CI didn't report". The
  *   revert stays watched, so a late green still resumes the loop and sends the work back;
  * - red: the revert is done, and the regression's inbox item becomes "<branch> is still red after
- *   revert #N". Either way the user resumes the loop once the branch is green (`revertsOnResume`).
+ *   revert #N". Either way the loop resumes by itself once the branch is green (a late green run
+ *   on the revert's commit through `revertLanded`, otherwise `resumeWhenGreen`), and a user who
+ *   resumes it sooner still sends the work back (`revertsOnResume`).
  *
  * Nudges on the revert item: `main_ci_recheck` (CI hadn't reported in time: read once more) and
  * `main_ci_unverified` (still nothing after that: the user was asked).
@@ -57,7 +59,7 @@ export function awaitRevertCi(
   const sha = (item.mergeSha ?? "").slice(0, 7);
   raiseRevertInbox(ctx, project, item, {
     title: `${branch} is red or unverified after ${revert}: CI ${didnt}`,
-    body: `CI on ${branch} failed after ${mergedName(ctx, item)} merged. The automatic ${revert} merged (${sha}), but CI on ${branch} ${didnt} on its merge commit, also after a second look. The factory loop stays paused: check CI on ${branch} (re-run it, or fix its workflow), and resume the loop once ${branch} is green; the reverted work then goes back to its builder. A green run on ${sha} resumes it by itself.`,
+    body: `CI on ${branch} failed after ${mergedName(ctx, item)} merged. The automatic ${revert} merged (${sha}), but CI on ${branch} ${didnt} on its merge commit, also after a second look. The factory loop stays paused until it reports: check CI on ${branch} (re-run it, or fix its workflow). A green run on ${sha} resumes it by itself, and the reverted work then goes back to its builder; you can also resume it yourself once ${branch} is green.`,
   });
   ctx.store.updateItem(item.id, (i) => ({
     ...i,
@@ -70,7 +72,8 @@ export function awaitRevertCi(
 /**
  * CI on the default branch fails on a merged revert's commit too: the revert didn't fix it. The
  * revert is done, the regression's inbox item says the branch is still red, and the loop stays
- * paused for a person (`next` is the loop with the failure counted).
+ * paused until the branch is green, which resumes it by itself (`resumeWhenGreen`; `next` is the
+ * loop with the failure counted).
  */
 export async function revertStillRed(
   ctx: FactoryContext,
@@ -91,7 +94,7 @@ export async function revertStillRed(
   }));
   raiseRevertInbox(ctx, project, item, {
     title: `${branch} is still red after ${revert}: CI fails on its merge commit${names}`,
-    body: `CI on ${branch} failed after ${mergedName(ctx, item)} merged, and it still fails after the automatic ${revert} merged (${sha.slice(0, 7)}): the revert didn't fix it. The factory loop stays paused: get ${branch} green, then resume the loop; the reverted work then goes back to its builder.`,
+    body: `CI on ${branch} failed after ${mergedName(ctx, item)} merged, and it still fails after the automatic ${revert} merged (${sha.slice(0, 7)}): the revert didn't fix it. The factory loop stays paused until ${branch} is green, then resumes by itself: fix what still fails. The reverted work then goes back to its builder; you can also resume it yourself once ${branch} is green.`,
   });
   return pauseLoop(ctx, next, `${stillRedPausePrefix(branch)}${revert}`, {
     inbox: false,

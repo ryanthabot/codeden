@@ -50,7 +50,8 @@ export function revertedName(ctx: FactoryContext, revert: FactoryItem): string {
  * The revert can't merge (CI red on it too, conflicts no agent resolved, its checks failed, or
  * the agent writing it gave up): the revert item fails as stuck, the regression's inbox item
  * becomes "<branch> is red and the revert can't merge: <reason>", the revert PR says so, and the
- * loop stays paused for a person. Never a revise round, and never counted towards the pause.
+ * loop pauses until the branch is green, which resumes it by itself (`resumeWhenGreen`). Never a
+ * revise round, and never counted towards the pause.
  * `text` words the inbox item (and the item's reason) differently, e.g. for a revert that
  * couldn't start (`revert-start.ts`).
  */
@@ -81,7 +82,7 @@ export async function revertBlocked(
     title,
     body: redactDetail(
       text?.body ??
-        `CI on ${branch} failed after ${merged} merged, and the automatic revert${revert} can't merge: ${why}. The factory loop stays paused: get ${branch} green (fix or merge the revert yourself, or revert ${merged} by hand), then resume the loop.`,
+        `CI on ${branch} failed after ${merged} merged, and the automatic revert${revert} can't merge: ${why}. The factory loop stays paused until ${branch} is green, then resumes by itself: fix or merge the revert yourself, or revert ${merged} by hand. You can also resume it yourself once ${branch} is green.`,
     ),
   });
   if (item.pr) {
@@ -89,7 +90,7 @@ export async function revertBlocked(
       .comment(
         project.id,
         item.pr.number,
-        `\`${branch}\` is red and the CodeDen factory can't merge this revert: ${why}. Its loop stays paused until a person gets \`${branch}\` green and resumes it.`,
+        `\`${branch}\` is red and the CodeDen factory can't merge this revert: ${why}. Its loop resumes by itself once \`${branch}\` is green; a person can also resume it sooner.`,
       )
       .catch((error: unknown) => ctx.log?.(`factory: comment: ${errorMessage(error)}`));
   }
