@@ -124,6 +124,7 @@ describe("commands run through other tools", () => {
       "git -c alias.x='!rm -rf /other' x",
       "git -c alias.x='!f() { rm -rf /other; }; f' x",
       "git -c core.pager='rm -rf /other' log",
+      "git --config-env a=b -c alias.x='!rm -rf /other' x",
     ]);
   });
 
@@ -137,6 +138,26 @@ describe("commands run through other tools", () => {
       "alias x='rm -rf /other'; x",
     ]);
     asksAtAuto([`awk '{ system("rm -rf " $1) }' list`]);
+  });
+
+  it("classifies what sed's e command and e flag run", () => {
+    asksAtBoth([
+      "sed '1e rm -rf /other' f",
+      "sed -n '1e rm -rf /other' f",
+      "sed -e '1e rm -rf /other' f",
+      "sed '1,2e rm -rf /other' f",
+      "sed 's/x/rm -rf \\/other/e' f",
+      "sed 's|x|rm -rf /other|e' f",
+    ]);
+    asksAtAuto(["sed '1e' f", "sed 's/x/y/e' f"]);
+    neverAsks([
+      "sed 's/x/y/' f",
+      "sed 's/e/x/' f",
+      "sed 's/x/e/' f",
+      "sed -n '1,40p' f",
+      "sed '/x/d' f",
+      "sed 'y/abc/exy/' f",
+    ]);
   });
 
   it("classifies what find, fd and xargs run", () => {
@@ -235,6 +256,12 @@ describe("more tools that write", () => {
     expect(gitWrites(["config", "--file", "c", "--get", "user.name"])).toEqual([]);
     expect(gitWrites(["submodule", "add", "-b", "main", "https://x/r", "sub"])).toEqual(["sub"]);
     expect(gitWrites(["checkout-index", "--prefix=out/", "-a"])).toEqual(["out/"]);
+    expect(gitWrites(["--config-env", "a=b", "clone", "https://example.com/x", "/etc/t"])).toEqual([
+      "/etc/t",
+    ]);
+    expect(gitWrites(["--super-prefix", "x/", "clone", "https://example.com/x", "/etc/t"])).toEqual(
+      ["/etc/t"],
+    );
   });
 
   it("asks when they write outside the worktree", () => {

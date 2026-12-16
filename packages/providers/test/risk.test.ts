@@ -121,6 +121,40 @@ describe("classifyCommand", () => {
     expect(action(`git push --force-with-lease origin ${own}`, posix)).toBe("git_destructive");
   });
 
+  it("reads push flags by git's abbreviations and short-option clusters", () => {
+    const own = "codeden/fix-login-ab12";
+    const mine = {
+      ...posix,
+      ownBranch: own,
+      currentBranch: () => own,
+      upstreamBranch: () => own,
+    };
+    for (const cmd of [
+      "git push --mir origin",
+      "git push --al origin",
+      "git push --bran origin",
+      "git push --tag origin",
+      "git push --pru origin",
+      `git push --delet origin ${own}`,
+      `git push -ud origin ${own}`,
+      // The exact forms keep their behaviour.
+      "git push --mirror origin",
+      "git push --all origin",
+      "git push --tags origin",
+      `git push --delete origin ${own}`,
+      `git push -d origin ${own}`,
+    ]) {
+      expect(action(cmd, mine), cmd).toBe("git_destructive");
+    }
+    for (const cmd of [
+      "git push origin HEAD",
+      `git push -u origin ${own}`,
+      "git push -uo ci.skip origin HEAD",
+    ]) {
+      expect(action(cmd, mine), cmd).toBeNull();
+    }
+  });
+
   it("flags rm outside the worktree", () => {
     expect(action("rm -rf /")).toBe("outside_worktree");
     expect(action("rm -rf ~")).toBe("outside_worktree");

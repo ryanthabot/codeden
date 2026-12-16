@@ -95,6 +95,23 @@ describe("read-only sessions (orchestrator and PMs, §11.2)", () => {
     }
   });
 
+  it("refuses gh api request fields glued to their shorthand", () => {
+    for (const ok of ["gh api repos/o/r/pulls", "gh api -X GET repos/o/r/issues -q ."]) {
+      expect(readOnlyCommandDenial(ok), ok).toBeUndefined();
+    }
+    // gh's pflag reads a shorthand's value glued to it: `-fquery=...` is `-f query=...`,
+    // a request body (a write), not a plain argument.
+    for (const bad of [
+      "gh api graphql -fquery='mutation { viewer { login } }'",
+      "gh api repos/o/r/issues -fbody=hello",
+      "gh api repos/o/r/issues -Ftitle=x",
+      "gh api repos/o/r/issues -Fquery=@q.graphql",
+    ]) {
+      expect(readOnlyCommandDenial(bad), bad).toBeTruthy();
+      expect(readOnlyCommandDenial(bad, { allowChecks: true }), bad).toBeTruthy();
+    }
+  });
+
   it("refuses the options that make a reading program write or run something", () => {
     for (const ok of [
       "sort -u names.txt",

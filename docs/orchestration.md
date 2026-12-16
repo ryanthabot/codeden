@@ -20,6 +20,8 @@ Only a change of that role setting moves them. Changing a project's **Default ag
 
 **When a provider runs out.** If the orchestrator's or a PM's provider reaches its usage limit in the middle of a turn, CodeDen moves them to another provider that is installed and signed in, sends your message again there and tells you: "Switched from A to B: A hit its usage limit (until 14:30)" appears in the chat and in the inbox. The conversation starts over on the new provider, as with Start fresh; notes, wake-ups, inbox items and queued messages carry over. Once the limit has reset, their next turn moves back to the provider you chose, with the same notice. If the provider didn't say when it resets, they stay where they are until you pick a provider in **Settings → Providers → Defaults per role**. If no other provider is ready, nothing is switched and the chat says so. Turn this off with **Switch provider automatically when a limit is hit** in the same place.
 
+The same holds when their provider can't even start the session (its CLI is missing or too old, it is signed out, or it is turned off): on the next message or wake CodeDen moves the orchestrator or PM to another ready provider, with the messages that were waiting, instead of reusing a session that can't run. When no provider can take it, one inbox item per failing provider says what to fix (sign in, update the CLI, turn it on), not one on every wake.
+
 ![A PM reporting on its project](images/pm-chat.png)
 
 ## How work flows

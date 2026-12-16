@@ -276,6 +276,7 @@ async function startOwnedServer(
     store,
     settings,
     paths,
+    installToken: opts.token,
     runner: runners.home(),
     runners,
     sandboxes,
