@@ -51,6 +51,28 @@ describe("redactAndCount: token shapes", () => {
     expect(hide(`Key:\n${pem}\nDone`)).toBe(`Key:\n${REDACTED}\nDone`);
   });
 
+  it("hides an armored PGP private key block", () => {
+    const body = rep("lQOYBG", 12);
+    const pgp = [
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+      "",
+      body,
+      "=AbCd",
+      "-----END PGP PRIVATE KEY BLOCK-----",
+    ].join("\n");
+    expect(hide(`Key:\n${pgp}\nDone`)).toBe(`Key:\n${REDACTED}\nDone`);
+    const cut = ["-----BEGIN PGP PRIVATE KEY BLOCK-----", "", body].join("\n");
+    expect(hide(cut)).toBe(REDACTED);
+    // A PGP public key block is not a secret.
+    const publicKey = [
+      "-----BEGIN PGP PUBLIC KEY BLOCK-----",
+      "",
+      body,
+      "-----END PGP PUBLIC KEY BLOCK-----",
+    ].join("\n");
+    expect(redactAndCount(publicKey)).toEqual({ text: publicKey, count: 0 });
+  });
+
   it("hides exact known values, such as the install token", () => {
     const install = rep("f00d", 16);
     const r = redactAndCount(`curl -H "x-token: ${install}" && echo ${install}`, {
