@@ -1,4 +1,10 @@
-import type { ProviderInfo, ProviderSwitchData, ReasoningEffort } from "@codeden/contracts";
+import type {
+  ProviderInfo,
+  ProviderSwitchData,
+  QueueSender,
+  ReasoningEffort,
+  UserInput,
+} from "@codeden/contracts";
 import { localDateTime } from "../automations/cron";
 import { findModel } from "../providers/model-choice";
 import { modelTrainingOf } from "../providers/model-data-policy";
@@ -27,6 +33,23 @@ export interface RoleFallback {
    * provider-wide limit).
    */
   limited: Record<string, string>;
+}
+
+/**
+ * A role's failed turn message waiting for every model's limit to reset (`RoleLimitSwitch`),
+ * kept with its session's start metadata: the timer lives in memory, but a restart reads this
+ * and tries the message again instead of dropping it.
+ */
+export interface LimitWait {
+  /** The message to send again; null: there was none to keep. */
+  first: { input: UserInput; from: QueueSender } | null;
+  /** When the earliest limit resets. */
+  at: string;
+  /**
+   * The fallback state the wait acts on: the limits it saw and home's reset time. Absent only
+   * in a wait kept by an earlier build; the session's saved fallback is used then.
+   */
+  fallback?: RoleFallback;
 }
 
 /** A provider and model a role can run on. `model` null: the provider's default model. */

@@ -1,4 +1,5 @@
 import { type RiskAssessment, risky, SAFE } from "./assessment";
+import { matchesLong } from "./read-only-options";
 
 /** What the git rules know about the session. */
 export interface GitContext {
@@ -16,8 +17,33 @@ export interface GitContext {
 }
 
 /**
+ * git's global options that take a value: the next word, or the rest of their own word. A
+ * separate `--exec-path` is git's no-argument form (it prints the path and exits), but reading it
+ * as a value only makes the classifier look further into the line, never less. Shared with the
+ * write-target and tool-script readers, so every copy of the list skips the same options.
+ */
+export const GIT_GLOBAL_VALUED = [
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--exec-path",
+  "--config-env",
+  "--super-prefix",
+];
+/** git's global options that work in another repository or work tree. */
+const GIT_GLOBAL_ELSEWHERE = ["--git-dir", "--work-tree"];
+
+/** True when `name` (a long option without its value) names one of `options`, as git accepts. */
+function namesGlobal(name: string, options: readonly string[]): boolean {
+  return options.some((option) => option.startsWith(name));
+}
+
+/**
  * The subcommand `git <args>` names, the words after it, and whether it runs in another directory
- * (`-C dir`, `--git-dir`, `--work-tree`). Skips the global options like `-C dir` / `-c k=v`.
+ * (`-C dir`, `-Cdir`, `--git-dir`, `--work-tree`). Skips the global options that take a value,
+ * separate or glued (`-c k=v`, `--namespace ns`, `--exec-path=/x`).
  */
 function gitCommand(args: string[]): {
   sub: string | undefined;
@@ -28,13 +54,25 @@ function gitCommand(args: string[]): {
   let elsewhere = false;
   while (i < args.length && args[i]?.startsWith("-")) {
     const option = args[i] as string;
-    if (option === "-C" || option.startsWith("--git-dir") || option.startsWith("--work-tree")) {
-      elsewhere = true;
+    if (option.startsWith("--")) {
+      const [name = "", ...value] = option.split("=");
+      if (name.length > 2) {
+        if (namesGlobal(name, GIT_GLOBAL_ELSEWHERE)) elsewhere = true;
+        if (value.length === 0 && namesGlobal(name, GIT_GLOBAL_VALUED)) i += 1;
+      }
+      i += 1;
+      continue;
     }
-    i +=
-      option === "-c" || option === "-C" || option === "--git-dir" || option === "--work-tree"
-        ? 2
-        : 1;
+    // A cluster of short options (`-pC dir`): -C and -c take the rest of the word or the next one.
+    let takesValue = false;
+    for (let k = 1; k < option.length; k += 1) {
+      const letter = option[k] as string;
+      if (letter !== "C" && letter !== "c") continue;
+      if (letter === "C") elsewhere = true;
+      takesValue = k === option.length - 1;
+      break;
+    }
+    i += takesValue ? 2 : 1;
   }
   return { sub: args[i]?.toLowerCase(), raw: args.slice(i + 1), elsewhere };
 }
@@ -56,11 +94,14 @@ export function classifyGit(
   if (sub === "branch" && deletesUnmerged(raw)) {
     return risky("git_destructive", "Deletes a branch with unmerged work (-D)");
   }
-  if (sub === "tag" && rest.some((a) => a === "-d" || a === "--delete")) {
+  if (sub === "tag" && rest.some((a) => a === "-d" || matchesLong(a, "--delete"))) {
     return risky("git_destructive", "Deletes a tag");
   }
   if (sub === "update-ref" && rest.includes("-d")) return risky("git_destructive", "Deletes a ref");
-  if (sub === "config" && (rest.includes("--global") || rest.includes("--system"))) {
+  if (
+    sub === "config" &&
+    rest.some((a) => matchesLong(a, "--global") || matchesLong(a, "--system"))
+  ) {
     if (writesConfig(rest)) return risky("outside_worktree", "Changes global git configuration");
   }
   return SAFE;
@@ -73,8 +114,9 @@ export function classifyGit(
 function deletesUnmerged(args: string[]): boolean {
   const short = args.filter((a) => /^-[a-zA-Z]+$/.test(a));
   if (short.some((a) => a.includes("D"))) return true;
-  const deletes = args.includes("--delete") || short.some((a) => a.includes("d"));
-  const force = args.includes("--force") || short.some((a) => a.includes("f"));
+  const deletes =
+    args.some((a) => matchesLong(a, "--delete")) || short.some((a) => a.includes("d"));
+  const force = args.some((a) => matchesLong(a, "--force")) || short.some((a) => a.includes("f"));
   return deletes && force;
 }
 
@@ -101,6 +143,8 @@ interface PushArgs {
   long: string[];
   /** The remote and refspecs: everything that is not an option or an option's value. */
   operands: string[];
+  /** The programs `--exec`/`--receive-pack` name, in order. */
+  programs: string[];
 }
 
 /**
@@ -111,6 +155,7 @@ function parsePushArgs(args: string[]): PushArgs {
   const short = new Set<string>();
   const long: string[] = [];
   const operands: string[] = [];
+  const programs: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i] as string;
     if (arg === "--") {
@@ -118,10 +163,15 @@ function parsePushArgs(args: string[]): PushArgs {
       break;
     }
     if (arg.startsWith("--")) {
-      const name = (arg.slice(2).split("=")[0] ?? "").toLowerCase();
+      const [raw = "", ...inline] = arg.slice(2).split("=");
+      const name = raw.toLowerCase();
       long.push(name);
       const valued = PUSH_VALUED_LONG.filter((option) => option.startsWith(name));
-      if (!arg.includes("=") && valued.length === 1) i += 1;
+      if (valued.length === 1) {
+        const value = inline.length > 0 ? inline.join("=") : args[i + 1];
+        if ((valued[0] === "exec" || valued[0] === "receive-pack") && value) programs.push(value);
+        if (inline.length === 0) i += 1;
+      }
     } else if (arg.startsWith("-") && arg.length > 1) {
       const letters = arg.slice(1).toLowerCase();
       for (let j = 0; j < letters.length; j += 1) {
@@ -136,7 +186,16 @@ function parsePushArgs(args: string[]): PushArgs {
       operands.push(arg);
     }
   }
-  return { short, long, operands };
+  return { short, long, operands, programs };
+}
+
+/**
+ * The programs `git push <args>` runs as its receive-pack side: the values of `--exec` and
+ * `--receive-pack`, git's long-option abbreviations included. A local-path remote runs that
+ * program on this machine, so the classifier judges it like a command line.
+ */
+export function pushPrograms(args: string[]): string[] {
+  return parsePushArgs(args).programs;
 }
 
 /**

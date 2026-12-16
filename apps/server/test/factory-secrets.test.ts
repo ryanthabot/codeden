@@ -167,6 +167,202 @@ describe("factory secrets", () => {
       expect(stored).not.toContain(secret);
   });
 
+  it("redacts a reproduction report where it is stored and commented", async () => {
+    env = createFactoryEnv();
+    await enable();
+    const bug = env.gh.openIssue({
+      projectId: env.project.id,
+      title: "Save crashes on empty title",
+      author: "codeden",
+    });
+    await tick();
+    const id = env.factory.data.items(env.project.id).find((i) => i.issue?.number === bug.number)
+      ?.id as string;
+    const builder = env.repo.get(item(id).builderSessionId as string);
+    await env.factory.reportReproduction(builder, {
+      reproduced: true,
+      summary: `save('') throws while reading ${SECRET}`,
+      steps: `GITHUB_TOKEN=${SECRET}\npnpm test`,
+      evidence: `Authorization: Bearer ${SECRET}`,
+      testPath: "test/save.test.ts",
+    });
+
+    const stored = JSON.stringify(item(id).investigation);
+    const commented = env.gh.comments.map((c) => c.body).join("\n");
+    for (const text of [stored, commented]) {
+      expect(text).toContain("[redacted]");
+      expect(text).not.toContain(SECRET);
+    }
+    // Ordinary text stays readable.
+    expect(stored).toContain("save('') throws while reading");
+    expect(commented).toContain("test/save.test.ts");
+  });
+
+  it("redacts a not-reproduced stop's summary, reason and comment", async () => {
+    env = createFactoryEnv();
+    await enable();
+    const bug = env.gh.openIssue({
+      projectId: env.project.id,
+      title: "Login fails sometimes",
+      author: "codeden",
+      labels: ["bug"],
+    });
+    await tick();
+    const id = env.factory.data.items(env.project.id).find((i) => i.issue?.number === bug.number)
+      ?.id as string;
+    await env.factory.reportReproduction(env.repo.get(item(id).builderSessionId as string), {
+      reproduced: false,
+      summary: `Logs in every time with ${SECRET}`,
+      steps: `curl -H "Authorization: Bearer ${SECRET}"`,
+    });
+
+    expect(item(id).reason).toContain("[redacted]");
+    expect(item(id).reason).not.toContain(SECRET);
+    const all = published(id);
+    expect(all).toContain("Logs in every time with");
+    expect(all).not.toContain(SECRET);
+  });
+
+  it("redacts an analysis spec, summary and stop reason before storing and commenting", async () => {
+    env = createFactoryEnv();
+    await enable();
+    const open = (title: string) =>
+      env.gh.openIssue({
+        projectId: env.project.id,
+        title,
+        author: "codeden",
+        labels: ["enhancement"],
+      });
+    const feat = open("Add CSV export");
+    await tick();
+    const id = env.factory.data.items(env.project.id).find((i) => i.issue?.number === feat.number)
+      ?.id as string;
+    await env.factory.submitAnalysis(env.repo.get(item(id).builderSessionId as string), {
+      decision: "implement",
+      summary: `Not there yet, see ${SECRET}`,
+      spec: `An Export button.\nAPI_TOKEN=abc123\n${SECRET}`,
+      acceptanceCriteria: [`The client never logs ${SECRET}`],
+    });
+
+    const stored = JSON.stringify(item(id));
+    expect(stored).toContain("API_TOKEN=[redacted]");
+    expect(stored).toContain("An Export button.");
+    expect(stored).not.toContain(SECRET);
+    expect(stored).not.toContain("abc123");
+    expect(env.gh.comments.map((c) => c.body).join("\n")).not.toContain(SECRET);
+
+    const unclear = open("Add a webhook");
+    await tick();
+    const did = env.factory.data
+      .items(env.project.id)
+      .find((i) => i.issue?.number === unclear.number)?.id as string;
+    await env.factory.submitAnalysis(env.repo.get(item(did).builderSessionId as string), {
+      decision: "needs_info",
+      summary: `Which endpoint? It needs ${SECRET}`,
+    });
+    expect(item(did).reason).toContain("[redacted]");
+    expect(item(did).reason).not.toContain(SECRET);
+    expect(published(did)).not.toContain(SECRET);
+  });
+
+  it("redacts a maintainer's spec feedback where it is stored and commented", async () => {
+    env = createFactoryEnv();
+    await enable({ specApproval: true });
+    const feat = env.gh.openIssue({
+      projectId: env.project.id,
+      title: "Add CSV export",
+      author: "codeden",
+      labels: ["enhancement"],
+    });
+    await tick();
+    const id = env.factory.data.items(env.project.id).find((i) => i.issue?.number === feat.number)
+      ?.id as string;
+    await env.factory.submitAnalysis(env.repo.get(item(id).builderSessionId as string), {
+      decision: "implement",
+      summary: "Missing",
+      spec: "An Export button",
+      acceptanceCriteria: ["Exports"],
+    });
+    expect(item(id).specApproval?.state).toBe("pending");
+
+    await env.factory.decideSpec(env.project.id, id, {
+      decision: "request_changes",
+      feedback: `Please also export the audit log, it uses ${SECRET}`,
+    });
+
+    const stored = JSON.stringify(item(id).specApproval);
+    const commented = env.gh.comments.map((c) => c.body).join("\n");
+    for (const text of [stored, commented]) {
+      expect(text).toContain("[redacted]");
+      expect(text).not.toContain(SECRET);
+    }
+    // The rest of the feedback stays readable, so the builder knows what to change.
+    expect(stored).toContain("Please also export the audit log");
+    expect(commented).toContain("Please also export the audit log");
+
+    // The builder's revision prompt reads the stored feedback: it carries the redacted text.
+    await env.setStatus(item(id).builderSessionId as string, "idle");
+    await tick();
+    const prompt = env.messages.map((m) => m.text).join("\n");
+    expect(prompt).toContain("Revise the spec");
+    expect(prompt).toContain("Please also export the audit log");
+    expect(prompt).not.toContain(SECRET);
+  });
+
+  it("redacts the scout's filed issue text where it is posted and stored", async () => {
+    env = createFactoryEnv();
+    await env.factory.setMode(env.project.id, {
+      mode: "dark_factory",
+      limits: { ...env.project.factoryLimits, autoMerge: true },
+      tuning: { minBacklog: 2 },
+    } as Parameters<FactoryEnv["factory"]["setMode"]>[1]);
+    await tick();
+    const scout = env.repo.get(
+      (await env.factory.status(env.project.id)).scout?.sessionId as string,
+    );
+    const request = {
+      title: `Rotate the leaked token ${SECRET}`,
+      summary: `src/auth.ts:12 logs ${SECRET}`,
+      type: "bug" as const,
+      priority: "normal" as const,
+      acceptanceCriteria: [`The client never logs ${SECRET}`],
+    };
+    const filed = await env.factory.fileIssue(scout, request);
+
+    const posted = env.gh.issues.find((i) => i.number === filed.issue?.number);
+    const saved = JSON.stringify(env.factory.data.item(filed.itemId));
+    for (const text of [posted?.title ?? "", posted?.body ?? "", saved]) {
+      expect(text).toContain("[redacted]");
+      expect(text).not.toContain(SECRET);
+    }
+    // What it is about stays readable.
+    expect(posted?.body).toContain("src/auth.ts:12");
+
+    // A retry of the same call (its answer never arrived) returns the filed issue, not a new one:
+    // the dedupe compares the same redacted title that was stored.
+    const retried = await env.factory.fileIssue(scout, request);
+    expect(retried.itemId).toBe(filed.itemId);
+    expect(env.gh.issues.filter((i) => i.title.includes("Rotate the leaked token"))).toHaveLength(
+      1,
+    );
+
+    // Ordinary text is posted and stored as the scout wrote it.
+    const plain = await env.factory.fileIssue(scout, {
+      title: "Add a keyboard shortcut",
+      summary: "No way to open the palette from the keyboard",
+      type: "feature",
+      priority: "normal",
+      acceptanceCriteria: ["Ctrl+K opens the palette"],
+    });
+    const plainPosted = env.gh.issues.find((i) => i.number === plain.issue?.number);
+    expect(plainPosted?.title).toBe("Add a keyboard shortcut");
+    expect(plainPosted?.body ?? "").toContain("No way to open the palette from the keyboard");
+    expect(plainPosted?.body ?? "").toContain("- [ ] Ctrl+K opens the palette");
+    expect(env.factory.data.item(plain.itemId)?.summary).toBe(
+      "No way to open the palette from the keyboard",
+    );
+  });
+
   it("redacts a secret a reviewer quotes from its checks, reason and the PR comment", async () => {
     env = createFactoryEnv();
     await enable({ maxReviewRounds: 1 });

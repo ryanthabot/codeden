@@ -3,7 +3,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { ciSources, curlPipes, pipedCurls, runsPackedCli } from "./ci-workflows.mjs";
+import {
+  ciSources,
+  curlPipes,
+  pipedCurls,
+  runsPackedCli,
+  workflowCommands,
+} from "./ci-workflows.mjs";
 
 const WORKFLOWS = fileURLToPath(new URL("../.github/workflows/", import.meta.url));
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -152,5 +158,20 @@ describe("CI workflows", () => {
     // The merge still compares the pull request head to the commit the checks ran on.
     const merge = job.steps.find((step) => runs(step, "gh pr merge"));
     expect(merge.run).toContain("headRefOid");
+  });
+});
+
+describe("the release workflow", () => {
+  const release = readFileSync(join(WORKFLOWS, "release.yml"), "utf8");
+
+  // `codeden` on npm is the official package: publishing it from this fork would overwrite
+  // it, and npm's OIDC trust is for the official repository, not this one. The fork
+  // releases through GitHub Releases only (.codeden/VISION.md), so a restored publish step
+  // (e.g. from an upstream sync) must fail here.
+  it("never publishes to npm", () => {
+    const publishes = workflowCommands(release).filter((line) =>
+      /\b(?:npm|pnpm|yarn)\s+(?:npm\s+)?publish\b/.test(line),
+    );
+    expect(publishes, "this fork releases through GitHub Releases only").toEqual([]);
   });
 });

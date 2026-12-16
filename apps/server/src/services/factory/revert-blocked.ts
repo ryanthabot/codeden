@@ -19,6 +19,27 @@ export const regressionInboxId = (itemId: string) => `inbox:factory-regression:$
 /** How the loop's pause reason starts while a regression holds it (then the merge's PR number). */
 export const regressionPausePrefix = (branch: string) => `CI on ${branch} failed after merging #`;
 
+/** How it starts once the revert merged but CI on the default branch still failed (`revert-watch.ts`). */
+export const stillRedPausePrefix = (branch: string) =>
+  `CI on ${branch} still fails after the automatic `;
+
+/** How it starts once the revert can't merge or couldn't start (`revert-blocked.ts`, `revert-start.ts`). */
+export const blockedPausePrefix = (branch: string) => `${branch} is red and the revert`;
+
+/**
+ * Whether the loop is paused by a regression, from any of its paths: the failure after a merge,
+ * a revert whose CI on the default branch was red too, or a revert that can't merge. A pause for
+ * another reason (a failure streak, the budget) is not one.
+ */
+export function isRegressionPause(reason: string | null | undefined, branch: string): boolean {
+  if (!reason) return false;
+  return (
+    reason.startsWith(regressionPausePrefix(branch)) ||
+    reason.startsWith(stillRedPausePrefix(branch)) ||
+    reason.startsWith(blockedPausePrefix(branch))
+  );
+}
+
 /** "#42": the merge a revert item undoes ("the merge" when its PR isn't on record). */
 export function revertedName(ctx: FactoryContext, revert: FactoryItem): string {
   const original = revert.revertOf ? ctx.store.item(revert.revertOf) : undefined;
@@ -29,7 +50,8 @@ export function revertedName(ctx: FactoryContext, revert: FactoryItem): string {
  * The revert can't merge (CI red on it too, conflicts no agent resolved, its checks failed, or
  * the agent writing it gave up): the revert item fails as stuck, the regression's inbox item
  * becomes "<branch> is red and the revert can't merge: <reason>", the revert PR says so, and the
- * loop stays paused for a person. Never a revise round, and never counted towards the pause.
+ * loop pauses until the branch is green, which resumes it by itself (`resumeWhenGreen`). Never a
+ * revise round, and never counted towards the pause.
  * `text` words the inbox item (and the item's reason) differently, e.g. for a revert that
  * couldn't start (`revert-start.ts`).
  */
@@ -45,7 +67,7 @@ export async function revertBlocked(
   // The reason quotes an agent's error output, a check detail or the start failure: the item's
   // reason, the inbox item, the PR comment and the loop's pause reason all get the redacted form.
   const why = redactDetail(reason);
-  const title = redactDetail(text?.title ?? `${branch} is red and the revert can't merge: ${why}`);
+  const title = redactDetail(text?.title ?? `${blockedPausePrefix(branch)} can't merge: ${why}`);
   const next = failItem(ctx, loop, item, title, { kind: "stuck", countsAsFailure: false });
   const merged = revertedName(ctx, item);
   const revert = item.pr ? ` #${item.pr.number}` : "";
@@ -60,7 +82,7 @@ export async function revertBlocked(
     title,
     body: redactDetail(
       text?.body ??
-        `CI on ${branch} failed after ${merged} merged, and the automatic revert${revert} can't merge: ${why}. The factory loop stays paused: get ${branch} green (fix or merge the revert yourself, or revert ${merged} by hand), then resume the loop.`,
+        `CI on ${branch} failed after ${merged} merged, and the automatic revert${revert} can't merge: ${why}. The factory loop stays paused until ${branch} is green, then resumes by itself: fix or merge the revert yourself, or revert ${merged} by hand. You can also resume it yourself once ${branch} is green.`,
     ),
   });
   if (item.pr) {
@@ -68,7 +90,7 @@ export async function revertBlocked(
       .comment(
         project.id,
         item.pr.number,
-        `\`${branch}\` is red and the CodeDen factory can't merge this revert: ${why}. Its loop stays paused until a person gets \`${branch}\` green and resumes it.`,
+        `\`${branch}\` is red and the CodeDen factory can't merge this revert: ${why}. Its loop resumes by itself once \`${branch}\` is green; a person can also resume it sooner.`,
       )
       .catch((error: unknown) => ctx.log?.(`factory: comment: ${errorMessage(error)}`));
   }

@@ -163,10 +163,11 @@ function hideable(raw: string, mask: string, loose: boolean): boolean {
   }
   if (quoted) return true;
   if (/[()]/.test(value)) return false;
-  // A number after a secret-named key can be short and still be a secret (a 4-digit PIN),
-  // while a mixed value must look random: six characters with a digit.
-  const minLength = /^\d+$/.test(value) ? 4 : 6;
-  return loose || (/\d/.test(value) && value.length >= minLength);
+  // A number after a secret-named key is hidden whatever its length: even a short PIN is a
+  // secret, and a stack frame's line number is kept by the location check instead. A mixed
+  // value must look random: six characters with a digit.
+  if (/^\d+$/.test(value)) return true;
+  return loose || (/\d/.test(value) && value.length >= 6);
 }
 
 /**
@@ -237,12 +238,16 @@ const keyValues: Rule = (text, mask) => {
   return { text: out + text.slice(last), count };
 };
 
-/** An extension that reads as a file's: short, starting with a letter (`ts`, `js`, `json5`). */
-const FILE_EXTENSION = /^[a-z][a-z0-9]{0,4}$/i;
+/**
+ * An extension that reads as a file's: a short word starting with a letter (`ts`, `js`,
+ * `json5`, `svelte`, `service`). A long word is a config key's segment (`token.generation`),
+ * not an extension; the secret check below keeps config keys hidden too.
+ */
+const FILE_EXTENSION = /^[a-z][a-z0-9]{0,7}$/i;
 
 /**
- * Whether a dotted key names a file (`token.ts`, `/app/src/token.ts`) rather than a config
- * entry (`db.password`): its last dot is followed by a short extension, and its last word
+ * Whether a dotted key names a file (`token.ts`, `auth.svelte`) rather than a config entry
+ * (`db.password`): its last dot is followed by an extension-like word, and its last word
  * doesn't name a secret (`api.token`, `secret.key`).
  */
 function fileKey(key: string): boolean {
@@ -282,10 +287,12 @@ const bearer: Rewrite = (mask, _match, [label = "", value = ""]) =>
 const TOKEN_VALUE = "[A-Za-z0-9._~+/=-]{8,}";
 
 const RULES: readonly Rule[] = [
-  // PEM private keys, through their END line (or their base64 lines when it was cut off). The
-  // body never runs past another BEGIN line, so a pile of unfinished keys is read once.
+  // PEM and armored PGP private keys (including the legacy `PGP SECRET KEY BLOCK`
+  // spelling), through their END line (or their armor header lines, blank line and base64
+  // lines when it was cut off). The body never runs past another BEGIN line, so a pile of
+  // unfinished keys is read once.
   regexRule(
-    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:(?:(?!-----BEGIN )[\s\S]){0,16384}?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:\r?\n[ \t>]*[A-Za-z0-9+/=]+[ \t]*)*)/g,
+    /-----BEGIN [A-Z0-9 ]*(?:PRIVATE|SECRET) KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S]){0,16384}?-----END [A-Z0-9 ]*(?:PRIVATE|SECRET) KEY(?: BLOCK)?-----|(?:\r?\n[ \t>]*[A-Za-z][A-Za-z0-9-]*:[^\r\n]*)*(?:\r?\n[ \t>]*(?:[A-Za-z0-9+/=]+[ \t]*)?)*)/g,
     whole,
   ),
   // https://user:password@host
@@ -328,9 +335,9 @@ const RULES: readonly Rule[] = [
   // JSON Web Tokens, starting where a run of token characters starts.
   regexRule(/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, whole),
   keyValues,
-  // --token abc, --password=hunter2
+  // --token abc, --password=hunter2, --api_key abc, --secret-key abc
   regexRule(
-    /(?<![\w-])(--?(?:api-?key|access-?key|secret|client-?secret|token|auth-?token|password|passwd|pass))(=|[ \t]+)("[^"\n]*"|'[^'\n]*'|[^\s"'`,;]+)/gi,
+    /(?<![\w-])(--?(?:api[-_]?key|access[-_]?key|secret[-_]?key|private[-_]?key|secret|client[-_]?secret|token|auth[-_]?token|password|passwd|pass))(=|[ \t]+)("[^"\n]*"|'[^'\n]*'|[^\s"'`,;]+)/gi,
     option,
   ),
 ];

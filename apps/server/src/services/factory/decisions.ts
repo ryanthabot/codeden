@@ -21,7 +21,7 @@ import { lateReviewPrompt } from "./prompts";
 import { trackedHead } from "./rebase";
 import { ownershipAfterRetry } from "./rebuild";
 import { approveRecheck, recheckOf, recheckSentFor, withoutRecheck } from "./recheck";
-import { redactVerdict } from "./redact";
+import { redactDetail, redactVerdict } from "./redact";
 import { resumeReview } from "./rereview";
 import { environmentBlocked, environmentOnly, withoutStrikes } from "./review-environment";
 import { unlinkedBuilderPr } from "./spec-early-pr";
@@ -213,10 +213,12 @@ export function dismiss(
   }
   const who = by === "user" ? "you" : "the PM";
   const why = item.reason ? ` (it had stopped: ${item.reason})` : "";
+  // The reason is agent text that reaches the item view and the digest: redacted once, here.
+  const given = req.reason ? redactDetail(req.reason) : undefined;
   const dismissed = ctx.store.updateItem(item.id, (i) => ({
     ...i,
     stage: "rejected",
-    reason: req.reason ? `Dismissed by ${who}: ${req.reason}` : `Dismissed by ${who}${why}`,
+    reason: given ? `Dismissed by ${who}: ${given}` : `Dismissed by ${who}${why}`,
     failureKind: null,
     note: null,
     finishedAt: i.finishedAt ?? ctx.now().toISOString(),
