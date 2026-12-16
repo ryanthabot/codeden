@@ -3,6 +3,7 @@ import {
   type GitHubRepo,
   GithubPr,
   githubPrId,
+  redactAndCount,
   type Session,
 } from "@codeden/contracts";
 import type { EventStore } from "../../events/store";
@@ -54,9 +55,13 @@ export interface PullRequestDeps extends RunnerDeps {
 
 const SESSION_MARKER = "<!-- codeden:session=";
 
-/** The PR body: the agent's text, `Fixes #N`, and a footer naming the CodeDen session. */
+/**
+ * The PR body: the agent's text, `Fixes #N`, and a footer naming the CodeDen session. The text is
+ * agent-written and stays on GitHub, so it is redacted first (#262); the issue link is detected
+ * from the original text, before redaction.
+ */
 export function pullRequestBody(text: string, issue: number | null, session: Session): string {
-  const parts = [text.trim()];
+  const parts = [redactAndCount(text).text.trim()];
   if (
     issue &&
     !new RegExp(`\\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\\s+#${issue}\\b`, "i").test(text)
@@ -121,20 +126,25 @@ export async function createPullRequest(
       "same_branch",
     );
   }
+  // The agent writes the title, body and commit message, and they stay on GitHub and in the
+  // repository's history: redact them before they leave the app (#262).
+  const title = redactAndCount(input.title).text;
+  const commitMessage =
+    input.commitMessage === undefined ? undefined : redactAndCount(input.commitMessage).text;
 
   let commit: string | null = null;
   const runner = runnerForSession(deps, session.id);
   try {
     const status = await runner.request({ name: "git.status", cwd }, 30_000);
     if (status.files.length > 0) {
-      if (!input.commitMessage) {
+      if (!commitMessage) {
         throw badRequest(
           `There are ${status.files.length} uncommitted change(s). Commit them first or pass commitMessage.`,
           "uncommitted_changes",
         );
       }
       commit = (
-        await runner.request({ name: "git.commit", cwd, message: input.commitMessage }, 5 * 60_000)
+        await runner.request({ name: "git.commit", cwd, message: commitMessage }, 5 * 60_000)
       ).commit;
     }
     // A runner in a sandbox gets the token for this push only (§9.2); others use their own git.
@@ -163,7 +173,7 @@ export async function createPullRequest(
         owner: repo.owner,
         repo: repo.repo,
         pull_number: existing.number,
-        title: input.title,
+        title,
         ...(input.body !== undefined ? { body: pullRequestBody(input.body, issue, session) } : {}),
       }),
     );
@@ -172,7 +182,7 @@ export async function createPullRequest(
       octokit.rest.pulls.create({
         owner: repo.owner,
         repo: repo.repo,
-        title: input.title,
+        title,
         body: pullRequestBody(input.body ?? "", issue, session),
         head: branch,
         base,
