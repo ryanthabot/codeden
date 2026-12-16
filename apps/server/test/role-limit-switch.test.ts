@@ -6,7 +6,7 @@ import {
   type UserInput,
 } from "@codeden/contracts";
 import { describe, expect, it, vi } from "vitest";
-import { RoleLimitSwitch } from "../src/services/orchestration/role-limit-switch";
+import { MAX_TIMER_MS, RoleLimitSwitch } from "../src/services/orchestration/role-limit-switch";
 import type { StoredStartMeta } from "../src/services/sessions/repo";
 
 const now = Date.parse("2026-12-13T12:00:00.000Z");
@@ -421,6 +421,44 @@ describe("RoleLimitSwitch", () => {
     } finally {
       process.off("unhandledRejection", onRejection);
     }
+  });
+
+  it("waits for a reset more than a timer's limit away in steps instead of retrying at once", async () => {
+    let clock = now;
+    let checks = 0;
+    const e = env({
+      clock: () => clock,
+      ready: async () => {
+        checks++;
+        return ["opencode"];
+      },
+    });
+    const month = 30 * 24 * 60 * 60_000;
+    e.switcher.sending(session(), input, "user");
+    // a hits a month-long limit: the switch goes to b.
+    e.switcher.onEvents([failed(later(month))]);
+    await e.switcher.idle();
+    // b hits it too: the message waits for the reset a month away.
+    e.switcher.onEvents([failed(later(month))]);
+    await e.switcher.idle();
+    expect(e.timers.size).toBe(1);
+    const first = [...e.timers.values()][0];
+    // A timer takes at most MAX_TIMER_MS: a month is armed in steps.
+    expect(first?.ms).toBe(MAX_TIMER_MS);
+    // The first step fires after MAX_TIMER_MS (as Node fires a longer delay, at once): the
+    // wait is armed again for the rest of the time, without retrying the message (which would
+    // arm it again, in a loop, until the limit passes).
+    const checksAtWait = checks;
+    clock = now + MAX_TIMER_MS;
+    first?.fn();
+    await settle();
+    expect(checks).toBe(checksAtWait);
+    expect([...e.timers.values()].at(-1)?.ms).toBe(month - MAX_TIMER_MS);
+    // At the reset the retry runs once and puts the message back on a.
+    clock = now + month + 1;
+    [...e.timers.values()].at(-1)?.fn();
+    await settle();
+    expect(e.updates.at(-1)).toEqual({ id: "s1", req: { model: "a", effort: null } });
   });
 
   it("stops waiting for a reset when the session is stopped", async () => {

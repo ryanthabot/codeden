@@ -83,6 +83,16 @@ interface LimitHit {
 /** How long a model that just failed as unavailable is skipped for (it may come back). */
 export const UNAVAILABLE_SKIP_MS = 5 * 60_000;
 
+/** The longest delay a timer takes (about 24.8 days): Node fires a longer one at once. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** A retry armed at a limit reset, in steps when the reset is further out than a timer takes. */
+interface ArmedRetry {
+  /** The timer armed now: a wait armed in steps replaces it after each step. */
+  timer: unknown;
+  cancelled: boolean;
+}
+
 const EMPTY_META = {
   workspaceMode: "repo_root" as const,
   workspaceFallback: null,
@@ -131,7 +141,7 @@ export class RoleLimitSwitch {
   /** Messages waiting for every model's limit to reset, by session. */
   private readonly waiting = new Map<
     string,
-    { timer: unknown; first: Sent | undefined; at: string | null; fallback: RoleFallback }
+    { timer: ArmedRetry; first: Sent | undefined; at: string | null; fallback: RoleFallback }
   >();
   /** Configured models already reported as removed, by session and target. */
   private readonly noticedRemoved = new Set<string>();
@@ -234,7 +244,7 @@ export class RoleLimitSwitch {
   }
 
   dispose(): void {
-    for (const entry of this.waiting.values()) this.clearTimer(entry.timer);
+    for (const entry of this.waiting.values()) this.cancelRetry(entry.timer);
     this.waiting.clear();
   }
 
@@ -566,24 +576,51 @@ export class RoleLimitSwitch {
   }
 
   /**
-   * Arm the retry at a limit reset. It runs outside the switch's work chain (whose catch covers
-   * only the switch itself), so its failure is caught and logged here: an unhandled rejection
-   * would stop the server, and every session with it.
+   * Arm the retry at a limit reset. A timer takes at most `MAX_TIMER_MS`: Node fires a longer
+   * delay at once, which would retry the message immediately and arm the same wait again, in a
+   * loop, until the limit passes. So a reset further out is waited for in steps, each for the
+   * time left, and the retry runs only once the reset has passed.
+   *
+   * It runs outside the switch's work chain (whose catch covers only the switch itself), so its
+   * failure is caught and logged here: an unhandled rejection would stop the server, and every
+   * session with it.
    */
-  private armRetry(sessionId: string, ms: number): unknown {
-    return this.setTimer(() => {
-      this.retry(sessionId).catch((error) => {
-        this.deps.log?.(
-          `provider switch: retrying session ${sessionId} failed: ${errorMessage(error)}`,
-        );
-      });
-    }, ms);
+  private armRetry(sessionId: string, ms: number): ArmedRetry {
+    const armed: ArmedRetry = { timer: undefined, cancelled: false };
+    const at = (this.deps.now?.() ?? Date.now()) + ms;
+    const arm = () => {
+      if (armed.cancelled) return;
+      const left = at - (this.deps.now?.() ?? Date.now());
+      armed.timer = this.setTimer(
+        () => {
+          if (armed.cancelled) return;
+          // The step is over but the reset is not: arm the rest instead of retrying early.
+          if ((this.deps.now?.() ?? Date.now()) < at) {
+            arm();
+            return;
+          }
+          this.retry(sessionId).catch((error) => {
+            this.deps.log?.(
+              `provider switch: retrying session ${sessionId} failed: ${errorMessage(error)}`,
+            );
+          });
+        },
+        Math.max(0, Math.min(left, MAX_TIMER_MS)),
+      );
+    };
+    arm();
+    return armed;
+  }
+
+  private cancelRetry(armed: ArmedRetry): void {
+    armed.cancelled = true;
+    this.clearTimer(armed.timer);
   }
 
   private cancelWaiting(sessionId: string): void {
     const entry = this.waiting.get(sessionId);
     if (entry) {
-      this.clearTimer(entry.timer);
+      this.cancelRetry(entry.timer);
       this.waiting.delete(sessionId);
     }
     this.clearWait(sessionId);
