@@ -1,4 +1,5 @@
 import type { ErrorKind } from "@codeden/contracts";
+import { OpenCodeHttpError } from "./client";
 import type { OcError } from "./protocol";
 
 const CONTEXT = /context (window|length)|too long|maximum context|prompt is too long|token limit/i;
@@ -12,6 +13,27 @@ const TRANSIENT =
  */
 const STORAGE_BUSY =
   /failed to execute statement|storage is in use by another process|database (?:is )?locked|sqlite_(?:busy|locked)/i;
+
+/**
+ * Whether OpenCode's shared SQLite database refused a statement because another server was
+ * writing to it (or a disk filled up): the same statement works once that writer is done. Reads
+ * the HTTP error's message and body, so a bare `HTTP 500` with the reason only in the body is
+ * still recognised.
+ */
+export function isStorageBusy(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const body = error instanceof OpenCodeHttpError ? error.body : undefined;
+  const detail =
+    typeof body === "string"
+      ? body
+      : body &&
+          typeof body === "object" &&
+          typeof (body as { message?: unknown }).message === "string"
+        ? (body as { message: string }).message
+        : "";
+  return STORAGE_BUSY.test(`${error.message} ${detail}`);
+}
+
 /** OpenCode's error type when it has no usable model for the session. */
 const NO_ROUTE = "provider.no-route";
 /** OpenCode's plain "the session's folder doesn't list this model" message. */
