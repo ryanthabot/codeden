@@ -28,6 +28,7 @@ import { isHidden } from "@/components/composer/model-picker/hidden";
 import { useHiddenModels } from "@/components/composer/model-picker/use-model-settings";
 import { LiveBadge, ProofLine } from "@/components/control/proof-row";
 import type { ProviderNames } from "@/components/factory/scorecard";
+import { useSettings } from "@/components/settings/settings-ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -41,7 +42,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { PROVIDER_NAMES, percent } from "@/components/usage/format";
-import { useSettings } from "@/components/settings/settings-ui";
 import { useClient } from "@/lib/api";
 import { controlKeys, useControlModelScores } from "@/lib/control";
 import { formatDateTime } from "@/lib/format";
@@ -412,9 +412,7 @@ function IncomeGoalCard() {
 
       <div className="mt-6 rounded-lg border bg-muted/30 p-4">
         <h3 className="mb-2 text-sm font-medium">Progress</h3>
-        {status.state === "unset" && (
-          <p className="text-sm text-muted-foreground">No goal set.</p>
-        )}
+        {status.state === "unset" && <p className="text-sm text-muted-foreground">No goal set.</p>}
         {status.state === "unknown" && (
           <p className="text-sm text-amber-600 dark:text-amber-400">
             Unknown — {statusText(status)}{" "}
@@ -428,8 +426,8 @@ function IncomeGoalCard() {
           <div className="space-y-1 text-sm">
             <p>
               <span className="font-medium">Current:</span> {status.currency}{" "}
-              {status.current.toLocaleString()} / {status.currency}{" "}
-              {status.goal.toLocaleString()} ({status.period})
+              {status.current.toLocaleString()} / {status.currency} {status.goal.toLocaleString()} (
+              {status.period})
             </p>
             <p>
               <span className="font-medium">Remaining:</span> {status.currency}{" "}
