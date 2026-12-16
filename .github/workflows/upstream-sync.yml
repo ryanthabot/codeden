@@ -184,6 +184,7 @@ jobs:
       pull-requests: write
     outputs:
       landed: ${{ steps.land.outputs.landed }}
+      held: ${{ steps.land.outputs.held }}
     steps:
       # Full history so the checked result's base is present even when our main moved after
       # the checks (the bundle names it as a prerequisite). The default persisted credentials
@@ -240,6 +241,7 @@ jobs:
           if [ "$(git rev-parse origin/main)" != "$BASE" ]; then
             echo "::warning::main moved while the checks ran; holding the sync for the next run"
             echo "Held: our main moved during the run, so the merge result was not the one checked. The next run updates the sync branch and checks it again." >> "$GITHUB_STEP_SUMMARY"
+            echo "held=our main moved while the checks ran, so the merge result was not the one checked" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # Same for the pull request head: merge only the commit the checks ran on. The push
@@ -253,6 +255,7 @@ jobs:
           if [ "$head" != "$CHECKED" ]; then
             echo "::warning::the pull request head moved after the checks; holding the sync"
             echo "Held: \`$SYNC_BRANCH\` moved after the checks, so they no longer cover its head. The next run checks it again." >> "$GITHUB_STEP_SUMMARY"
+            echo "held=the sync branch moved after the checks, so they no longer covered its head" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # GitHub computes mergeability asynchronously after a push.
@@ -276,17 +279,18 @@ jobs:
   report:
     name: Report a held sync
     needs: [check, merge]
-    if: always() && (needs.check.result == 'failure' || needs.merge.result == 'failure' || needs.check.outputs.status == 'up-to-date' || needs.merge.outputs.landed == 'true')
+    if: always() && (needs.check.result == 'failure' || needs.merge.result == 'failure' || needs.merge.outputs.held != '' || needs.check.outputs.status == 'up-to-date' || needs.merge.outputs.landed == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       issues: write
     steps:
       - name: Report the held sync
-        if: needs.check.result == 'failure' || needs.merge.result == 'failure'
+        if: needs.check.result == 'failure' || needs.merge.result == 'failure' || needs.merge.outputs.held != ''
         env:
           GH_TOKEN: ${{ github.token }}
           STATUS: ${{ needs.check.outputs.status }}
+          HOLD: ${{ needs.merge.outputs.held }}
           REASON: ${{ needs.check.outputs.reason }}
           CONFLICTS: ${{ needs.check.outputs.conflicts }}
           UPSTREAM: ${{ needs.check.outputs.upstream }}
@@ -313,6 +317,8 @@ jobs:
               echo "**A conflict.** ${REASON:-Merging official main into the sync branch conflicted.}"
             elif [ -n "$failing" ]; then
               echo "**A check did not pass:** \`$failing\` on the merge result."
+            elif [ -n "$HOLD" ]; then
+              echo "**Held:** $HOLD."
             else
               echo "**The run failed** before the sync merged."
             fi
@@ -336,6 +342,8 @@ jobs:
               echo "Resolve the conflict keeping both sides' intent, on \`$SYNC_BRANCH\` or on main, then the next run retries the sync."
             elif [ -n "$failing" ]; then
               echo "Fix \`$failing\` on \`$SYNC_BRANCH\` (or on main if it fails there too), then the next run checks it again."
+            elif [ -n "$HOLD" ]; then
+              echo "The next run re-checks the sync branch; nothing needs a fix unless the hold repeats."
             else
               echo "Read the run, fix what failed, then the next run retries the sync."
             fi
