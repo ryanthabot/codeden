@@ -163,10 +163,11 @@ function hideable(raw: string, mask: string, loose: boolean): boolean {
   }
   if (quoted) return true;
   if (/[()]/.test(value)) return false;
-  // A number after a secret-named key can be short and still be a secret (a 4-digit PIN),
-  // while a mixed value must look random: six characters with a digit.
-  const minLength = /^\d+$/.test(value) ? 4 : 6;
-  return loose || (/\d/.test(value) && value.length >= minLength);
+  // A number after a secret-named key is hidden whatever its length: even a short PIN is a
+  // secret, and a stack frame's line number is kept by the location check instead. A mixed
+  // value must look random: six characters with a digit.
+  if (/^\d+$/.test(value)) return true;
+  return loose || (/\d/.test(value) && value.length >= 6);
 }
 
 /**
@@ -238,10 +239,11 @@ const keyValues: Rule = (text, mask) => {
 };
 
 /**
- * An extension that reads as a file's: a word starting with a letter (`ts`, `js`, `json5`,
- * `svelte`, `service`). Any length counts; the secret check below keeps config keys hidden.
+ * An extension that reads as a file's: a short word starting with a letter (`ts`, `js`,
+ * `json5`, `svelte`, `service`). A long word is a config key's segment (`token.generation`),
+ * not an extension; the secret check below keeps config keys hidden too.
  */
-const FILE_EXTENSION = /^[a-z][a-z0-9]*$/i;
+const FILE_EXTENSION = /^[a-z][a-z0-9]{0,7}$/i;
 
 /**
  * Whether a dotted key names a file (`token.ts`, `auth.svelte`) rather than a config entry

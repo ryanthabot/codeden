@@ -307,6 +307,24 @@ describe("redactAndCount: no false positives", () => {
     }
   });
 
+  it("hides a numeric secret under a dotted key with a long non-secret last word", () => {
+    // `token.generation` is a config key, not a file name: `generation` is not an extension.
+    for (const [input, output] of [
+      ["token.generation: 123456", `token.generation: ${REDACTED}`],
+      ["password.generation: 42", `password.generation: ${REDACTED}`],
+    ]) {
+      expect(hide(input as string), input).toBe(output);
+    }
+    // A file name still makes a bare number a line number.
+    for (const frame of [
+      "    at token.ts:123",
+      "    at auth.svelte:1234",
+      "    at token.service:1234",
+    ]) {
+      expect(redactAndCount(frame), frame).toEqual({ text: frame, count: 0 });
+    }
+  });
+
   it("masks long opaque strings only when asked (the pixel scene)", () => {
     const sha = "3f786850e387550fdab836ed7e6dc881de23001b";
     expect(redactAndCount(`sha ${sha}`).text).toBe(`sha ${sha}`);
