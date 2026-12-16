@@ -21,6 +21,7 @@ import { lateReviewPrompt } from "./prompts";
 import { trackedHead } from "./rebase";
 import { ownershipAfterRetry } from "./rebuild";
 import { approveRecheck, recheckOf, recheckSentFor, withoutRecheck } from "./recheck";
+import { redactVerdict } from "./redact";
 import { resumeReview } from "./rereview";
 import { environmentBlocked, environmentOnly, withoutStrikes } from "./review-environment";
 import { unlinkedBuilderPr } from "./spec-early-pr";
@@ -252,7 +253,9 @@ export function submitReview(
   if (verdict.verdict === "approve" && verdict.security.concerns.length > 0) {
     throw badRequest(APPROVE_WITH_CONCERNS, "approve_with_concerns");
   }
-  return { ...settleVerdict(ctx, item, verdict), item };
+  // Redacted once, here, before it is stored or forwarded: every reader of the verdict (the
+  // panel, the revise and integration prompts, the follow-up issues) gets the safe text.
+  return { ...settleVerdict(ctx, item, redactVerdict(verdict)), item };
 }
 
 /** The reviewer's answer, with what became of its lessons (`keepLessons`). */

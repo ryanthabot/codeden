@@ -131,6 +131,42 @@ describe("factory secrets", () => {
     expect(all).not.toContain(SECRET);
   });
 
+  it("redacts the text fields of a verdict where it is stored", async () => {
+    env = createFactoryEnv();
+    await enable({ maxReviewRounds: 1 });
+    const verifying = await toVerifying(backlogItem());
+    const reviewer = env.repo.get(verifying.reviewerSessionId as string);
+    await env.factory.submitReview(
+      reviewer,
+      ReviewVerdict.parse({
+        ...APPROVE,
+        verdict: "request_changes",
+        summary: `src/auth.ts:12 logs this header:\nAuthorization: Bearer ${BEARER}\n${PEM_KEY}`,
+        criteria: [
+          {
+            criterion: `The counter never logs ${SECRET}`,
+            met: false,
+            note: `Line 3 prints ${SECRET}`,
+          },
+        ],
+        vision: { aligned: false, note: `It stores ${SECRET}` },
+        tests: { adequate: false, note: `No test covers ${SECRET}` },
+        security: { concerns: [`src/config.ts:40 holds ${MCP_TOKEN}`] },
+        followUps: [{ title: `Rotate ${SECRET}` }],
+      }),
+    );
+
+    // The stored verdict is what the panel, the builder's revise prompt and the follow-up
+    // issues read: the secret must already be gone there.
+    const stored = JSON.stringify(item(verifying.id).review);
+    expect(stored).toContain("[redacted]");
+    // What it found and where stays readable.
+    expect(stored).toContain("src/auth.ts:12");
+    expect(stored).toContain("src/config.ts:40");
+    for (const secret of [SECRET, MCP_TOKEN, BEARER, "MIIEowIBAAKCAQEA1234"])
+      expect(stored).not.toContain(secret);
+  });
+
   it("redacts a secret a reviewer quotes from its checks, reason and the PR comment", async () => {
     env = createFactoryEnv();
     await enable({ maxReviewRounds: 1 });
