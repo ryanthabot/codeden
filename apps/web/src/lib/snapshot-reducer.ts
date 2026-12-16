@@ -1,7 +1,9 @@
 import {
+  type CrossProjectPlan,
   type EventEnvelope,
   type Project,
   type Session,
+  SNAPSHOT_CROSS_PROJECT_PLANS_PER_GROUP,
   type Snapshot,
   sortProjects,
 } from "@codeden/contracts";
@@ -13,6 +15,29 @@ function upsert<T extends { id: string }>(list: T[], next: T): T[] {
   const copy = [...list];
   copy[i] = next;
   return copy;
+}
+
+/** Plans oldest first, ids breaking ties: the order the snapshot carries them in. */
+const byAge = (a: CrossProjectPlan, b: CrossProjectPlan) =>
+  a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+
+/**
+ * Keep the newest `SNAPSHOT_CROSS_PROJECT_PLANS_PER_GROUP` plans of each group, oldest first,
+ * exactly as the server's `snapshotPlans()` bounds the snapshot: a client left open for days
+ * must not hold more plans than a reload would return.
+ */
+function capPlans(plans: CrossProjectPlan[]): CrossProjectPlan[] {
+  const groups = new Map<string, CrossProjectPlan[]>();
+  for (const plan of plans) {
+    const list = groups.get(plan.groupId);
+    if (list) list.push(plan);
+    else groups.set(plan.groupId, [plan]);
+  }
+  return [...groups.values()]
+    .flatMap((list) =>
+      list.sort((a, b) => byAge(b, a)).slice(0, SNAPSHOT_CROSS_PROJECT_PLANS_PER_GROUP),
+    )
+    .sort(byAge);
 }
 
 /** The snapshot lists active projects only, in the canonical order (§13). */
@@ -92,7 +117,7 @@ export function applyDomainEvent(snap: Snapshot, env: EventEnvelope): Snapshot {
       next.projectGroups = snap.projectGroups.filter((g) => g.id !== env.payload.groupId);
       break;
     case "crossProjectPlan.created":
-      next.crossProjectPlans = upsert(snap.crossProjectPlans, env.payload.plan);
+      next.crossProjectPlans = capPlans(upsert(snap.crossProjectPlans, env.payload.plan));
       break;
     case "session.created":
     case "session.updated": {
