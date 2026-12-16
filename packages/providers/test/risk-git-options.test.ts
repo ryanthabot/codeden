@@ -57,6 +57,17 @@ describe("git -c aliases", () => {
     expect(action("git -c alias.s=status s")).toBeNull();
     expect(action("git -c 'alias.rm=!rm -rf /' rm")).toBe("outside_worktree");
   });
+
+  it("judges an alias value as git's words, not as a shell line", () => {
+    // git splits the alias into words: `#` is an ordinary argument there (verified: `git -c
+    // "alias.x=rebase # -x 'touch marker'" x` runs the exec), and a quoted argument stays one word.
+    expect(action(`git -c "alias.x=rebase # -x 'rm -rf /other'" x`)).toBe("outside_worktree");
+    expect(action(`git -c "alias.x=rebase" x "-x rm -rf /other"`)).toBe("outside_worktree");
+  });
+
+  it("does not read a # in an alias argument as a comment", () => {
+    expect(action(`git -c "alias.x=rebase" x "#" -x "rm -rf /other"`)).toBe("outside_worktree");
+  });
 });
 
 describe("git long-option prefixes", () => {

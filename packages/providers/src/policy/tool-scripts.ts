@@ -53,6 +53,43 @@ const GIT_EXEC: Record<string, RegExp> = {
   "filter-branch": /^--(?:tree|index|msg|env|commit|parent|tag-name)-filter$/,
 };
 
+/**
+ * A git alias value split into words the way git does (`split_cmdline`): whitespace separates,
+ * single and double quotes group (and are dropped), and a backslash escapes the next character
+ * outside single quotes. Git reads `#` as an ordinary word there, never a comment, and an
+ * unclosed quote makes it die before running anything.
+ */
+function aliasWords(alias: string): string[] {
+  const words: string[] = [];
+  let word = "";
+  let any = false;
+  let quoted = "";
+  for (let i = 0; i < alias.length; i += 1) {
+    const c = alias[i] as string;
+    if (!quoted && /\s/.test(c)) {
+      if (any) words.push(word);
+      word = "";
+      any = false;
+    } else if (!quoted && (c === "'" || c === '"')) {
+      quoted = c;
+      any = true;
+    } else if (c === quoted) {
+      quoted = "";
+      any = true;
+    } else if (c === "\\" && quoted !== "'" && i + 1 < alias.length) {
+      // Outside single quotes a backslash escapes the next character (git's `split_cmdline`).
+      const next = alias[++i] as string;
+      if (next !== "\n") word += next;
+      any = true;
+    } else {
+      word += c;
+      any = true;
+    }
+  }
+  if (any) words.push(word);
+  return words;
+}
+
 function gitScripts(cmd: SimpleCommand, args: string[]): InlineScript[] {
   const out: InlineScript[] = [];
   for (const assign of unwrap(cmd.words).assigns) {
@@ -79,15 +116,12 @@ function gitScripts(cmd: SimpleCommand, args: string[]): InlineScript[] {
   const rest = args.slice(i + 1);
   const alias = aliases.get(sub);
   if (alias) {
-    // The alias's own arguments follow the command it expands to.
-    const words = [alias, ...rest];
-    const written = words.flatMap((w) => w.split(/\s+/));
-    out.push(
-      line(
-        ["git", ...words].join(" "),
-        written.some((w) => expands(cmd, w)),
-      ),
-    );
+    // git splits the alias value into words itself and runs them as a git command, with the
+    // alias's own arguments after them: judge them as words, not as a shell line, where a `#`
+    // would hide the rest and a quoted argument would be split.
+    const words = aliasWords(alias);
+    const script = ran(cmd, ["git", ...words, ...rest]);
+    out.push({ ...script, dynamic: [...words, ...rest].some((w) => expands(cmd, w)) });
   }
   const exec = GIT_EXEC[sub];
   for (const [k, arg] of rest.entries()) {
