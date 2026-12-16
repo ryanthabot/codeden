@@ -84,12 +84,20 @@ export function ghChange(args: string[]): GhChange | undefined {
   const { group, verb } = ghGroupAndVerb(words);
   if (group === "search" || group === "status") return undefined;
   if (group === "api") {
-    const at = words.findIndex((a) => a === "-x" || a === "--method");
-    const method =
-      at >= 0
-        ? words[at + 1]
-        : (words.find((a) => a.startsWith("--method="))?.slice(9) ??
-          words.find((a) => /^-x./.test(a))?.slice(2));
+    // gh lets the last method flag win, so scan in argument order and keep the effective one
+    // (`-X DELETE` after `-X GET` sends the DELETE).
+    let method: string | undefined;
+    for (let i = 0; i < words.length; i += 1) {
+      const arg = words[i] as string;
+      if (arg === "-x" || arg === "--method") {
+        method = words[i + 1];
+        i += 1;
+      } else if (arg.startsWith("--method=")) {
+        method = arg.slice(9);
+      } else if (arg.startsWith("-x") && arg.length > 2) {
+        method = arg.slice(2);
+      }
+    }
     // Fields (`-f`, `-F`, `--input`) make gh send a POST. pflag also reads a shorthand's
     // value glued to it (`-fquery=...` is `-f query=...`), and words are lower-cased.
     const fields = words.some(

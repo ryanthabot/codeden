@@ -111,6 +111,28 @@ describe("read-only sessions (orchestrator and PMs, §11.2)", () => {
       expect(readOnlyCommandDenial(bad, { allowChecks: true }), bad).toBeTruthy();
     }
   });
+  it("uses the last gh api method flag, as gh does", () => {
+    for (const ok of [
+      "gh api repos/o/r/pulls",
+      "gh api -X GET repos/o/r/pulls",
+      "gh api -X DELETE -X GET repos/o/r/pulls",
+      "gh api --method=DELETE --method=GET repos/o/r/pulls",
+      "gh api --method DELETE -X GET repos/o/r/pulls",
+      "gh api -XDELETE -XGET repos/o/r/pulls",
+    ]) {
+      expect(readOnlyCommandDenial(ok), ok).toBeUndefined();
+    }
+    for (const bad of [
+      "gh api -X GET -X DELETE /repos/o/r/pulls/1/merge",
+      "gh api --method=GET --method=DELETE /repos/o/r/pulls/1/merge",
+      "gh api -X GET --method=DELETE /repos/o/r/pulls/1/merge",
+      "gh api --method GET --method DELETE /repos/o/r/pulls/1/merge",
+      "gh api -XGET -XDELETE /repos/o/r/pulls/1/merge",
+      "gh api --method=GET -XDELETE /repos/o/r/pulls/1/merge",
+    ]) {
+      expect(readOnlyCommandDenial(bad), bad).toBeTruthy();
+    }
+  });
 
   it("refuses the options that make a reading program write or run something", () => {
     for (const ok of [
