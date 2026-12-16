@@ -285,11 +285,11 @@ const bearer: Rewrite = (mask, _match, [label = "", value = ""]) =>
 const TOKEN_VALUE = "[A-Za-z0-9._~+/=-]{8,}";
 
 const RULES: readonly Rule[] = [
-  // PEM and armored PGP private keys, through their END line (or their base64 lines when it was
-  // cut off; PGP armor leaves a blank line after its header). The body never runs past another
-  // BEGIN line, so a pile of unfinished keys is read once.
+  // PEM and armored PGP private keys, through their END line (or their armor header lines, blank
+  // line and base64 lines when it was cut off). The body never runs past another BEGIN line, so a
+  // pile of unfinished keys is read once.
   regexRule(
-    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S]){0,16384}?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:\r?\n[ \t>]*(?:[A-Za-z0-9+/=]+[ \t]*)?)*)/g,
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S]){0,16384}?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:\r?\n[ \t>]*[A-Za-z][A-Za-z0-9-]*:[^\r\n]*)*(?:\r?\n[ \t>]*(?:[A-Za-z0-9+/=]+[ \t]*)?)*)/g,
     whole,
   ),
   // https://user:password@host

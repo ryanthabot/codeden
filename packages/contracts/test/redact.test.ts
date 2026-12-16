@@ -73,6 +73,24 @@ describe("redactAndCount: token shapes", () => {
     expect(redactAndCount(publicKey)).toEqual({ text: publicKey, count: 0 });
   });
 
+  it("hides a truncated armored PGP private key with armor header lines", () => {
+    const body = rep("lQOYBG", 12);
+    // No END line: the armor headers and the blank line sit between BEGIN and the base64 body.
+    const cut = [
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+      "Version: GnuPG v2",
+      "Comment: https://example.com",
+      "",
+      body,
+    ].join("\n");
+    const r = redactAndCount(`Key:\n${cut}`);
+    expect(r.text).toBe(`Key:\n${REDACTED}`);
+    expect(r.count).toBe(1);
+    // A complete block with the same headers is still hidden whole, through its END line.
+    const full = `${cut}\n=AbCd\n-----END PGP PRIVATE KEY BLOCK-----`;
+    expect(hide(`Key:\n${full}\nDone`)).toBe(`Key:\n${REDACTED}\nDone`);
+  });
+
   it("hides exact known values, such as the install token", () => {
     const install = rep("f00d", 16);
     const r = redactAndCount(`curl -H "x-token: ${install}" && echo ${install}`, {
