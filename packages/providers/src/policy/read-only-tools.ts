@@ -1,9 +1,10 @@
 import { matchesLong } from "./read-only-options";
 
 /**
- * Read-only rules for `gh` and `sed` (§11.2): which of their forms only read. Used by the
- * read-only allowlist; each returns why a command is refused, or undefined. Git's rules are in
- * `read-only-git.ts`.
+ * Rules for `gh` and `sed` (§11.2): which of their forms only read. The read-only allowlist
+ * refuses the rest (`ghDenial`), and the risk classifier asks at Auto before a `gh` command that
+ * changes something (`ghChange`). Each returns why a command is refused or changes something, or
+ * undefined. Git's rules are in `read-only-git.ts`.
  */
 
 /** `gh` command groups whose reading verbs may run (extensions and other groups may not). */
@@ -28,34 +29,58 @@ const READ_ONLY_GH = new Set(["view", "list", "status", "diff", "checks"]);
 /** Global `gh` flags that take the next word as their value (`gh -R o/r pr list`). */
 const GH_VALUED = new Set(["-r", "--repo", "--hostname"]);
 
-/** Why `gh <args>` (lower-cased) is refused in a read-only session. */
-export function ghDenial(args: string[]): string | undefined {
+/** A `gh` command that changes something: what it changes, and whether it is `gh api`. */
+export interface GhChange {
+  api: boolean;
+  reason: string;
+}
+
+/**
+ * Why `gh <args>` may change something - GitHub's state, the user's login - or undefined when it
+ * only reads. Shared by the read-only allowlist (`ghDenial`) and the risk classifier, so both
+ * agree on which verbs read. `args` keep their case; the words that decide are compared
+ * lower-cased.
+ */
+export function ghChange(args: string[]): GhChange | undefined {
+  const words = args.map((a) => a.toLowerCase());
   const positional: string[] = [];
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i] as string;
+  for (let i = 0; i < words.length; i += 1) {
+    const arg = words[i] as string;
     if (GH_VALUED.has(arg)) i += 1;
     else if (!arg.startsWith("-")) positional.push(arg);
   }
   const [group, verb] = positional;
   if (group === "search" || group === "status") return undefined;
   if (group === "api") {
-    const at = args.findIndex((a) => a === "-x" || a === "--method");
+    const at = words.findIndex((a) => a === "-x" || a === "--method");
     const method =
       at >= 0
-        ? args[at + 1]
-        : (args.find((a) => a.startsWith("--method="))?.slice(9) ??
-          args.find((a) => /^-x./.test(a))?.slice(2));
+        ? words[at + 1]
+        : (words.find((a) => a.startsWith("--method="))?.slice(9) ??
+          words.find((a) => /^-x./.test(a))?.slice(2));
     // Fields (`-f`, `-F`, `--input`) make gh send a POST.
-    const fields = args.some((a) => /^(-f|--field|--raw-field|--input)(=.*)?$/.test(a));
+    const fields = words.some((a) => /^(-f|--field|--raw-field|--input)(=.*)?$/.test(a));
     if ((method && method !== "get") || fields) {
-      return "Only GET requests with gh api are allowed in a read-only session";
+      return { api: true, reason: "Sends a gh api request that changes GitHub" };
     }
     return undefined;
   }
   if (!group || !GH_GROUPS.has(group) || !verb || !READ_ONLY_GH.has(verb)) {
-    return "Only read-only gh commands are allowed (view, list, status, diff, checks, search, GET api)";
+    return {
+      api: false,
+      reason: `Runs ${group && verb ? `gh ${group} ${verb}` : "a gh command"}, which changes something outside the worktree`,
+    };
   }
   return undefined;
+}
+
+/** Why `gh <args>` is refused in a read-only session. */
+export function ghDenial(args: string[]): string | undefined {
+  const change = ghChange(args);
+  if (!change) return undefined;
+  return change.api
+    ? "Only GET requests with gh api are allowed in a read-only session"
+    : "Only read-only gh commands are allowed (view, list, status, diff, checks, search, GET api)";
 }
 
 const ADDRESS = String.raw`(?:\d+|\$|/(?:[^/\\]|\\.)*/)`;
