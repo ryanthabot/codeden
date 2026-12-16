@@ -149,6 +149,7 @@ export async function attachEvidence(
   input: AttachEvidenceInput,
   home?: string,
   remote?: WorkspaceFs,
+  knownSecrets: readonly string[] = [],
 ): Promise<AttachEvidenceResult> {
   const target =
     input.target ??
@@ -179,7 +180,7 @@ export async function attachEvidence(
     files: published?.files ?? [],
     summary: input.summary,
     testOutput: input.testOutput,
-    sessionLabel: `CodeDen session ${sessionLabel(session)}`,
+    sessionLabel: `CodeDen session ${sessionLabel(session, knownSecrets)}`,
   });
   const comment = await commentOnIssue({ client }, repo, target.number, body);
   return {

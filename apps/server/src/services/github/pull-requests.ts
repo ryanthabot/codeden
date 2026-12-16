@@ -76,7 +76,7 @@ export function pullRequestBody(
     parts.push(`Fixes #${issue}`);
   }
   parts.push(
-    `---\n<sub>Opened by CodeDen session ${sessionLabel(session)}</sub>\n${SESSION_MARKER}${session.id} -->`,
+    `---\n<sub>Opened by CodeDen session ${sessionLabel(session, knownSecrets)}</sub>\n${SESSION_MARKER}${session.id} -->`,
   );
   return parts.filter(Boolean).join("\n\n");
 }

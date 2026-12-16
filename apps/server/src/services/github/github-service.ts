@@ -113,6 +113,7 @@ export class GithubService {
       runners: deps.runners,
       inbox: deps.inbox,
       repoOf: (projectId) => this.repoOrNull(projectId),
+      installToken: deps.installToken,
       log: deps.log,
     });
     this.reviewInbox = new PrReviewInbox({ inbox: deps.inbox, repo: deps.repo });
@@ -378,6 +379,7 @@ export class GithubService {
       input,
       this.deps.home,
       remoteWorkspaceFs(this.deps, session),
+      this.deps.installToken ? [this.deps.installToken] : [],
     );
   }
 

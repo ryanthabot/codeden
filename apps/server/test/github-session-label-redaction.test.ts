@@ -89,4 +89,51 @@ describe("session labels sent to GitHub", () => {
     expect(comment).not.toContain(TOKEN);
     expect(comment).toContain(`\`${session.id}\``);
   });
+
+  // CodeDen's install token is random with no key or shape around it, so only the
+  // caller-known value masks it (#293).
+  it("redacts the install token in the PR body footer", () => {
+    const install = env.installToken;
+    const body = pullRequestBody(
+      "Fixes the bug.",
+      null,
+      { id: "s1", title: `Fix login with ${install}` } as never,
+      [install],
+    );
+    expect(body).not.toContain(install);
+    expect(body).toContain("[redacted] (`s1`)");
+  });
+
+  it("redacts the install token in the evidence comment footer", async () => {
+    const install = env.installToken;
+    env.gh.addIssue();
+    const session = env.addSession({
+      title: `Fix login with ${install}`,
+      issue: { number: 1, url: "https://github.com/acme/widgets/issues/1" },
+    });
+    await env.service.attachEvidence(session.id, { summary: "Checked the login page." });
+    const comment = env.gh.issues.get(1)?.comments.at(-1)?.body ?? "";
+    expect(comment).not.toContain(install);
+    expect(comment).toContain(`\`${session.id}\``);
+  });
+
+  it("redacts the install token in the merge follow-up comment", async () => {
+    const install = env.installToken;
+    env.gh.addIssue({ title: "Bug" });
+    const session = env.addSession({
+      title: `Fix login with ${install}`,
+      issue: { number: 1, url: "https://github.com/acme/widgets/issues/1" },
+    });
+    env.service.start({ sync: false });
+    env.store.append([
+      { type: "pr.merged", sessionId: session.id, payload: { pr: mergedPr(session.id) } },
+    ]);
+    for (let i = 0; i < 100 && !env.gh.issues.get(1)?.comments.length; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const comment = env.gh.issues.get(1)?.comments.at(-1)?.body ?? "";
+    expect(comment).toContain("Resolved by #2");
+    expect(comment).not.toContain(install);
+    expect(comment).toContain(`\`${session.id}\``);
+  });
 });

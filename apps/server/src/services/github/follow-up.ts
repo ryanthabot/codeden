@@ -13,6 +13,8 @@ export interface FollowUpDeps extends RunnerDeps {
   inbox: InboxService;
   /** The GitHub coordinates of a project, or null for local projects. */
   repoOf: (projectId: string) => GitHubRepo | null;
+  /** CodeDen's install token: the session title quoted in link-back comments is redacted against it (#293). */
+  installToken?: string;
   log?: (message: string) => void;
 }
 
@@ -90,7 +92,7 @@ export class PrFollowUp {
     if (!repo) return;
     const issues = new Set(pr.linkedIssues);
     if (session.issue) issues.add(session.issue.number);
-    const label = sessionLabel(session);
+    const label = sessionLabel(session, this.deps.installToken ? [this.deps.installToken] : []);
     for (const number of issues) {
       await commentOnIssue(
         { client: this.deps.client },
