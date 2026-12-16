@@ -12,7 +12,7 @@ import { failItem } from "./outcomes";
 import { clearFailures } from "./policy";
 import { revertedPrompt } from "./prompts-revert";
 import { isReReviewRecord } from "./rereview";
-import { regressionInboxId, regressionPausePrefix } from "./revert-blocked";
+import { isRegressionPause, regressionInboxId } from "./revert-blocked";
 import { unverifiedRevert } from "./revert-watch";
 import { isBusy } from "./sessions";
 import { claimSlot } from "./slots";
@@ -178,9 +178,7 @@ export function revertLanded(
   // Another revert still on its way means another regression still holds the default branch.
   const pending = liveReverts(ctx, project.id).some((i) => i.id !== revert.id);
   const paused =
-    loop.state === "paused" &&
-    !pending &&
-    Boolean(loop.pausedReason?.startsWith(regressionPausePrefix(branch)));
+    loop.state === "paused" && !pending && isRegressionPause(loop.pausedReason, branch);
   factoryNotice(ctx, {
     id: `factory.revert-landed:${revert.id}`,
     projectId: project.id,
@@ -242,8 +240,7 @@ export async function resumeWhenGreen(
   loop: FactoryLoop,
 ): Promise<FactoryLoop> {
   const branch = baseBranchOf(project);
-  if (loop.state !== "paused" || !loop.pausedReason?.startsWith(regressionPausePrefix(branch)))
-    return loop;
+  if (loop.state !== "paused" || !isRegressionPause(loop.pausedReason, branch)) return loop;
   if (liveReverts(ctx, project.id).length > 0) return loop;
   const head = await ctx.github.mainHead(project.id).catch(() => null);
   if (head?.checks !== "success") return loop;

@@ -19,6 +19,27 @@ export const regressionInboxId = (itemId: string) => `inbox:factory-regression:$
 /** How the loop's pause reason starts while a regression holds it (then the merge's PR number). */
 export const regressionPausePrefix = (branch: string) => `CI on ${branch} failed after merging #`;
 
+/** How it starts once the revert merged but CI on the default branch still failed (`revert-watch.ts`). */
+export const stillRedPausePrefix = (branch: string) =>
+  `CI on ${branch} still fails after the automatic `;
+
+/** How it starts once the revert can't merge or couldn't start (`revert-blocked.ts`, `revert-start.ts`). */
+export const blockedPausePrefix = (branch: string) => `${branch} is red and the revert`;
+
+/**
+ * Whether the loop is paused by a regression, from any of its paths: the failure after a merge,
+ * a revert whose CI on the default branch was red too, or a revert that can't merge. A pause for
+ * another reason (a failure streak, the budget) is not one.
+ */
+export function isRegressionPause(reason: string | null | undefined, branch: string): boolean {
+  if (!reason) return false;
+  return (
+    reason.startsWith(regressionPausePrefix(branch)) ||
+    reason.startsWith(stillRedPausePrefix(branch)) ||
+    reason.startsWith(blockedPausePrefix(branch))
+  );
+}
+
 /** "#42": the merge a revert item undoes ("the merge" when its PR isn't on record). */
 export function revertedName(ctx: FactoryContext, revert: FactoryItem): string {
   const original = revert.revertOf ? ctx.store.item(revert.revertOf) : undefined;
@@ -45,7 +66,7 @@ export async function revertBlocked(
   // The reason quotes an agent's error output, a check detail or the start failure: the item's
   // reason, the inbox item, the PR comment and the loop's pause reason all get the redacted form.
   const why = redactDetail(reason);
-  const title = redactDetail(text?.title ?? `${branch} is red and the revert can't merge: ${why}`);
+  const title = redactDetail(text?.title ?? `${blockedPausePrefix(branch)} can't merge: ${why}`);
   const next = failItem(ctx, loop, item, title, { kind: "stuck", countsAsFailure: false });
   const merged = revertedName(ctx, item);
   const revert = item.pr ? ` #${item.pr.number}` : "";
