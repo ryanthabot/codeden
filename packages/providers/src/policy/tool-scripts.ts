@@ -1,5 +1,6 @@
 import { binName, unwrap } from "./command-words";
 import { type DeleteContext, listedPaths } from "./deletes";
+import { GIT_GLOBAL_VALUED } from "./git";
 import type { InlineScript } from "./inline-scripts";
 import { readFd, readFind, xargsCommand } from "./search-runs";
 import type { SimpleCommand } from "./shell";
@@ -35,7 +36,7 @@ const expands = (cmd: SimpleCommand, word: string): boolean =>
   cmd.vars?.has(word) === true || word.includes("`");
 
 /** Git's global options that take the next word. */
-const GIT_VALUED = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
+const GIT_VALUED = new Set(GIT_GLOBAL_VALUED);
 /**
  * A setting given with `-c` whose value git runs: `alias.x=!cmd`, any `!cmd`, a pager or editor,
  * a filter, a merge or diff tool, a helper.

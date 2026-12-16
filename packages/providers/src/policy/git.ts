@@ -17,11 +17,14 @@ export interface GitContext {
 }
 
 /**
- * git's global long options that take a value: the next word, or the rest of their own word. A
+ * git's global options that take a value: the next word, or the rest of their own word. A
  * separate `--exec-path` is git's no-argument form (it prints the path and exits), but reading it
- * as a value only makes the classifier look further into the line, never less.
+ * as a value only makes the classifier look further into the line, never less. Shared with the
+ * write-target and tool-script readers, so every copy of the list skips the same options.
  */
-const GIT_GLOBAL_VALUED = [
+export const GIT_GLOBAL_VALUED = [
+  "-C",
+  "-c",
   "--git-dir",
   "--work-tree",
   "--namespace",

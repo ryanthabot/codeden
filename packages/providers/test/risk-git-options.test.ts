@@ -33,6 +33,12 @@ describe("git global options that take a value", () => {
     expect(action("git --exec-path /tmp/x config --global user.name x")).toBe("outside_worktree");
   });
 
+  it("skips the value of --config-env and --super-prefix too", () => {
+    expect(action("git --config-env a=b push --force origin main")).toBe("git_destructive");
+    expect(action("git --super-prefix x/ push --force origin main")).toBe("git_destructive");
+    expect(action("git --config-env a=b -c 'alias.x=branch -D' x foo")).toBe("git_destructive");
+  });
+
   it("reads a glued -C as another directory", () => {
     // /tmp is a writable root, so no folder check catches this: only reading the glued -C as
     // elsewhere keeps a lease force-push from passing as the session's own branch.
