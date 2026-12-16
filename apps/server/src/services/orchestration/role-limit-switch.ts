@@ -69,6 +69,15 @@ export interface RoleLimitSwitchDeps {
 type Sent = Pick<QueuedMessage, "input" | "from">;
 type TurnRef = { threadId: string; turnId: string };
 
+/** The limit a switch under way acts on. */
+interface LimitHit {
+  retryAt: string | null;
+  at: TurnRef;
+  error: AgentEventOf<"turn.failed">["error"];
+  /** A Stop, an archive or a new message took the turn over while the switch decided. */
+  cancelled?: boolean;
+}
+
 const EMPTY_META = {
   workspaceMode: "repo_root" as const,
   workspaceFallback: null,
@@ -113,10 +122,7 @@ export class RoleLimitSwitch {
   /** Notices for a new role session, shown in its first turn. */
   private readonly pending = new Map<string, { data: ProviderSwitchData; message: string }>();
   /** The limit a switch under way acts on, by the session that hit it. */
-  private readonly hits = new Map<
-    string,
-    { retryAt: string | null; at: TurnRef; error: AgentEventOf<"turn.failed">["error"] }
-  >();
+  private readonly hits = new Map<string, LimitHit>();
   /** Messages waiting for every model's limit to reset, by session. */
   private readonly waiting = new Map<
     string,
@@ -139,6 +145,8 @@ export class RoleLimitSwitch {
   sending(session: Session, input: UserInput, from: QueuedMessage["from"]): void {
     if (session.role !== "agent") this.lastSent.set(session.id, { input, from });
     this.cancelWaiting(session.id);
+    // The user has moved on: a switch still deciding the failed turn must not continue it.
+    if (from === "user") this.cancelSwitch(session.id);
   }
 
   onEvents(events: RawEventEnvelope[]): void {
@@ -174,9 +182,13 @@ export class RoleLimitSwitch {
           .finally(() => this.hits.delete(session.id));
       } else if (e.type === "session.updated") {
         // A stopped or archived session is not tried again when its limit resets (a new
-        // message or Stop ends the wait, as it ends the automatic retry).
+        // message or Stop ends the wait, as it ends the automatic retry), and a switch still
+        // deciding its failed turn gives it up.
         const updated = (e.payload as { session: Session }).session;
-        if (updated.status === "stopped" || updated.archivedAt) this.cancelWaiting(e.sessionId);
+        if (updated.status === "stopped" || updated.archivedAt) {
+          this.cancelSwitch(e.sessionId);
+          this.cancelWaiting(e.sessionId);
+        }
       }
     }
   }
@@ -291,7 +303,7 @@ export class RoleLimitSwitch {
     const found = this.deps.repo.find(sessionId);
     const session = found?.session;
     const hit = this.hits.get(sessionId);
-    if (!session || session.archivedAt || !hit) return false;
+    if (!session || !hit || this.givenUp(sessionId, hit)) return false;
     const now = this.deps.now?.() ?? Date.now();
     const current: ModelTarget = { provider: session.provider, model: session.model };
     const earlier = found.startMeta?.fallback ?? null;
@@ -313,6 +325,8 @@ export class RoleLimitSwitch {
       blockTrainingModels: this.blocksTraining(session),
       exclude: current,
     });
+    // The readiness check awaited: the session may have been stopped since (or a message sent).
+    if (this.givenUp(sessionId, hit)) return false;
     if (!next) {
       if (role && alive()) this.allLimited(session, current, fallback, hit);
       return false;
@@ -327,8 +341,8 @@ export class RoleLimitSwitch {
       if (!alive()) return false;
       await this.deps.sessions.update(session.id, { model: next.model, effort });
       // The timeout may have fired during the update: the model moved, but the message now
-      // belongs to the automatic retry.
-      if (!alive()) return false;
+      // belongs to the automatic retry. A Stop or a new message in the meantime wins as well.
+      if (!alive() || this.givenUp(sessionId, hit)) return false;
       this.deps.repo.setStartMeta(session.id, (meta) => ({
         ...(meta ?? EMPTY_META),
         fallback,
@@ -458,6 +472,22 @@ export class RoleLimitSwitch {
     if (!entry) return;
     this.clearTimer(entry.timer);
     this.waiting.delete(sessionId);
+  }
+
+  /** A Stop, an archive or a new message takes over the switch deciding the session's turn. */
+  private cancelSwitch(sessionId: string): void {
+    const hit = this.hits.get(sessionId);
+    if (hit) hit.cancelled = true;
+  }
+
+  /**
+   * Whether the switch for a hit was given up: cancelled by a Stop, an archive or a new message,
+   * or the session is stopped or archived now (it may have changed during an await).
+   */
+  private givenUp(sessionId: string, hit: LimitHit): boolean {
+    if (hit.cancelled) return true;
+    const session = this.deps.repo.find(sessionId)?.session;
+    return !session || !!session.archivedAt || session.status === "stopped";
   }
 
   /** Tell once about each configured model the provider no longer lists (free models come and go). */
