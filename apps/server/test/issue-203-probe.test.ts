@@ -43,8 +43,17 @@ const emptyMeta: StoredStartMeta = {
 
 const input: UserInput = { text: "hello", attachments: [], from: "user" };
 
+/**
+ * Polls until `check` holds. The retry runs through a promise chain, which a loaded shard can
+ * stretch for seconds, so the deadline is generous (below the suite's 40 s test timeout, so a
+ * stuck wait reports itself) instead of a tight timer.
+ */
 async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 5));
+  const deadline = Date.now() + 30_000;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("timed out after 30000 ms waiting for the retry");
+    await new Promise((r) => setTimeout(r, 50));
+  }
 }
 
 function setup() {
