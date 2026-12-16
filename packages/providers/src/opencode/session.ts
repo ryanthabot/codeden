@@ -25,6 +25,9 @@ import type { OcEvent, OcEventOf } from "./protocol";
 import { OpenCodeServer } from "./server";
 import { mcpServerNames, OpenCodeModelChoice, openOrResume } from "./session-open";
 
+/** How long a session's server stays up after its last turn before it is closed (issue #4). */
+export const OPENCODE_IDLE_CLOSE_MS = 5 * 60_000;
+
 export interface OpenCodeSessionConfig {
   executable: ResolvedCommand;
   /** Directory of the env-guard plugin (`guardPluginDir()`); none in some tests. */
@@ -35,6 +38,8 @@ export interface OpenCodeSessionConfig {
   contextWindow?: (model: string | undefined) => number | undefined;
   interruptTimeoutMs?: number;
   startTimeoutMs?: number;
+  /** How long the server is kept after the last turn (tests shorten it); `0` keeps it. */
+  idleTimeoutMs?: number;
 }
 
 /**
@@ -61,6 +66,9 @@ export class OpenCodeSession implements ProviderSession {
   private server: OpenCodeServer | undefined;
   private starting: Promise<OpenCodeServer> | undefined;
   private stream: AbortController | undefined;
+  private idleTimer: NodeJS.Timeout | undefined;
+  /** Background shells (`shell.created`–`shell.exited`) still running on this server. */
+  private readonly liveShells = new Set<string>();
   private closed = false;
   private turnPending = false;
   /** OpenCode's own retries of the current turn after an endpoint-unavailable error. */
@@ -81,6 +89,9 @@ export class OpenCodeSession implements ProviderSession {
     private readonly config: OpenCodeSessionConfig,
   ) {
     const emit = (event: AgentEvent) => {
+      if (event.type === "turn.started" && event.threadId === this.mapper.rootThreadId) {
+        this.cancelIdleClose();
+      }
       if (
         (event.type === "turn.completed" ||
           event.type === "turn.failed" ||
@@ -88,6 +99,7 @@ export class OpenCodeSession implements ProviderSession {
         event.threadId === this.mapper.rootThreadId
       ) {
         this.turnPending = false;
+        this.armIdleClose();
       }
       this.events.push(event);
       // The turn opens (on OpenCode's execution event or once the prompt is queued, whichever
@@ -150,6 +162,7 @@ export class OpenCodeSession implements ProviderSession {
       throw new ProviderSessionError("turn_running", "A turn is already running");
     }
     this.turnPending = true;
+    this.cancelIdleClose();
     const turnId = `turn-${randomUUID()}`;
     try {
       const server = await this.ensureServer();
@@ -168,6 +181,7 @@ export class OpenCodeSession implements ProviderSession {
         this.mapper.endTurn({ type: "failed", message: errorMessage(error), code: "send_failed" });
       }
       this.turnPending = false;
+      this.armIdleClose();
       throw error;
     }
   }
@@ -183,6 +197,7 @@ export class OpenCodeSession implements ProviderSession {
       throw new ProviderSessionError("turn_running", "A turn is already running");
     }
     this.turnPending = true;
+    this.cancelIdleClose();
     const turnId = `turn-${randomUUID()}`;
     try {
       const server = await this.ensureServer();
@@ -200,6 +215,7 @@ export class OpenCodeSession implements ProviderSession {
         });
       }
       this.turnPending = false;
+      this.armIdleClose();
       throw error;
     }
   }
@@ -240,6 +256,7 @@ export class OpenCodeSession implements ProviderSession {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.cancelIdleClose();
     this.broker.cancelAll();
     this.mapper.endTurn({ type: "interrupted" });
     this.events.close();
@@ -283,6 +300,8 @@ export class OpenCodeSession implements ProviderSession {
   }
 
   private async boot(): Promise<OpenCodeServer> {
+    // A new server has none of the old one's background shells.
+    this.liveShells.clear();
     // The project's own config that the worktree lacks (git doesn't track it there), #643.
     const project = this.opts.projectDir
       ? readProjectConfig(this.opts.projectDir, { skipIn: this.opts.cwd })
@@ -317,6 +336,8 @@ export class OpenCodeSession implements ProviderSession {
       await this.openSession(server);
       void this.loadMcpNames(server);
       void this.commands.refresh(server.client);
+      // Idle from here until its first turn starts (or the next one ends).
+      this.armIdleClose();
       return server;
     } catch (error) {
       await server.close();
@@ -380,6 +401,14 @@ export class OpenCodeSession implements ProviderSession {
   }
 
   private onEvent(event: OcEvent): void {
+    if (event.type === "shell.created") {
+      this.liveShells.add(event.data.info.id);
+      return;
+    }
+    if (event.type === "shell.exited") {
+      this.liveShells.delete(event.data.id);
+      return;
+    }
     if (event.type === "permission.asked") {
       void handlePermission(event.data, this.deps());
       return;
@@ -436,8 +465,68 @@ export class OpenCodeSession implements ProviderSession {
     }
   }
 
+  // ------------------------------------------------------------- idle close
+
+  /** Whether closing the server now would cut off work (a turn, a starting server, an open
+   * approval or question, a running background shell, or items still in progress). */
+  private get busy(): boolean {
+    return (
+      this.closed ||
+      !!this.starting ||
+      this.turnPending ||
+      !!this.mapper.currentTurnId ||
+      this.broker.size > 0 ||
+      this.liveShells.size > 0 ||
+      this.mapper.hasOpenWork
+    );
+  }
+
+  /** (Re)start the idle countdown; a no-op without a live server (`0` keeps it for ever). */
+  private armIdleClose(): void {
+    this.cancelIdleClose();
+    if (this.closed || !this.server || this.server.exited) return;
+    const ms = this.config.idleTimeoutMs ?? OPENCODE_IDLE_CLOSE_MS;
+    if (ms <= 0) return;
+    const timer = setTimeout(() => {
+      this.idleTimer = undefined;
+      void this.closeIdleServer();
+    }, ms);
+    timer.unref();
+    this.idleTimer = timer;
+  }
+
+  private cancelIdleClose(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
+  }
+
+  /**
+   * Close the server after an idle spell. The resume token is already known (it is set when the
+   * OpenCode session opens, and reported in `session.updated`), so the next `send()` starts a
+   * new server and resumes the same session — history, model and permissions included. Detaching
+   * the server first keeps its exit from being read as a crash; closing it ends its stdin, so it
+   * (and its MCP children) never outlive the close even if this process then dies.
+   */
+  private async closeIdleServer(): Promise<void> {
+    if (this.busy) {
+      // Work started without going through send() (a late execution, a background shell):
+      // check again after another spell instead of closing underneath it.
+      this.armIdleClose();
+      return;
+    }
+    const server = this.server;
+    if (!server || server.exited || !this.mapper.rootSession) return;
+    this.server = undefined;
+    this.liveShells.clear();
+    this.stream?.abort();
+    this.stream = undefined;
+    await server.close();
+  }
+
   private onExit(server: OpenCodeServer, code: number | null, stderr: string): void {
     if (this.closed || server !== this.server) return;
+    this.cancelIdleClose();
+    this.liveShells.clear();
     this.stream?.abort();
     this.broker.cancelAll();
     this.mapper.endTurn({

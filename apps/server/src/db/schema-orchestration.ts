@@ -1,9 +1,10 @@
-import type { ConflictRecord, Notice } from "@codeden/contracts";
+import type { ConflictRecord, Notice, SendOnceRecord } from "@codeden/contracts";
 import { index, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 /**
- * Orchestration projections (§8): typed notices and persisted conflicts. Written in the same
- * transaction as their events (`notice.created`, `notice.delivered`, `conflict.created`).
+ * Orchestration projections (§8): typed notices, persisted conflicts and sent send-once
+ * instructions (#24). Written in the same transaction as their events (`notice.created`,
+ * `notice.delivered`, `conflict.created`, `send_once.created`).
  */
 
 const json = <T>(name: string) => text(name, { mode: "json" }).$type<T>();
@@ -63,4 +64,15 @@ export const crossProjectPlans = sqliteTable(
     createdAt: text("created_at").notNull(),
   },
   (t) => [index("cross_project_plans_group").on(t.groupId, t.createdAt)],
+);
+
+/** Sent send-once instructions (#24): the parts as sent; live part state is read at list time. */
+export const sendOnces = sqliteTable(
+  "send_onces",
+  {
+    id: text("id").primaryKey(),
+    record: json<SendOnceRecord>("record").notNull(),
+    sentAt: text("sent_at").notNull(),
+  },
+  (t) => [index("send_onces_sent").on(t.sentAt)],
 );

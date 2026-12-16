@@ -60,6 +60,11 @@ export class OpenCodeEventMapper {
     return this.turnId;
   }
 
+  /** Whether items or a subagent run are still in progress (never idle-close underneath them). */
+  get hasOpenWork(): boolean {
+    return this.open.size > 0 || this.subagents.running;
+  }
+
   /** The model the session runs (CodeDen id), once known. */
   get currentModel(): string | undefined {
     return this.model;

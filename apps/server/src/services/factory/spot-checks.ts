@@ -21,6 +21,7 @@ import { conflict, errorMessage, notFound } from "../errors";
 import { type FactoryContext, raiseInbox } from "./context";
 import { FACTORY_LABEL } from "./intake";
 import { localDay } from "./policy";
+import { redactDetail } from "./redact";
 import { revertedAt } from "./stats";
 
 /**
@@ -240,7 +241,11 @@ export function settleSpotCheckInbox(ctx: FactoryContext, project: Project): voi
   });
 }
 
-/** The follow-up issue's text: the note, the PR it concerns and the reviewer's verdict. */
+/**
+ * The follow-up issue's text: the note, the PR it concerns and the reviewer's verdict. The issue
+ * is public and permanent, so the note - free text a person pasted an error or config into - is
+ * redacted here, as the stored verdict already is; the item keeps it as they typed it.
+ */
 function issueBody(item: FactoryItem, check: SpotCheck): string {
   const pr = item.pr ? `#${item.pr.number} (${item.pr.url})` : "its pull request";
   const verdict = item.review
@@ -250,7 +255,7 @@ function issueBody(item: FactoryItem, check: SpotCheck): string {
       ]
     : [];
   return [
-    check.note ?? "",
+    redactDetail(check.note ?? ""),
     "",
     `A person spot-checked ${pr}, "${item.title}", after the CodeDen factory merged it, and found this problem.`,
     ...verdict,

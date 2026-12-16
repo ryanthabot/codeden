@@ -62,6 +62,7 @@ const save = () => stateFile && writeFileSync(stateFile, JSON.stringify(sessions
 const clients = new Set();
 const waiters = new Map(); // permission/form id -> resolve(reply)
 const running = new Map(); // session id -> { interrupted, steers: [] }
+let bgShell; // the background shell `background` started, until `haltbg` stops it
 let seq = 0;
 const id = (p) => `${p}_${process.pid}_${++seq}`;
 const tokens = { input: 100, output: 20, reasoning: 5, cache: { read: 10, write: 0 } };
@@ -191,6 +192,16 @@ const SCRIPTS = {
     const command = "pnpm test";
     await tool(sid, msg, "shell", { command, description: "Run tests" }, gated(sid, "shell", [command], undefined, "all passed", { metadata: { exit: 0 } }));
     say(sid, msg, "Shell done.", 1);
+  },
+  async background(sid, msg) {
+    bgShell = id("shl");
+    emit("shell.created", { info: { id: bgShell, command: "pnpm dev", cwd: sessions[sid]?.location?.directory } });
+    say(sid, msg, "Background started.");
+  },
+  async haltbg(sid, msg) {
+    if (bgShell) emit("shell.exited", { id: bgShell, exit: 0 });
+    bgShell = undefined;
+    say(sid, msg, "Background stopped.");
   },
   async push(sid, msg) {
     const command = "git push --force origin main";

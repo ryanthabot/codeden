@@ -16,8 +16,10 @@ import {
   RoleMessageRequest,
   RunnerCommand,
   SendOncePreview,
+  SendOnceRecord,
   SendOnceRequest,
   SendOnceResult,
+  SendOnceTrackedRecord,
   Session,
   SessionOptions,
   Settings,
@@ -438,18 +440,102 @@ describe("session archive and worktree cleanup (§9)", () => {
     expect(sendReq.parts[0]?.text).toContain("edited");
     const result = SendOnceResult.parse({
       previewId: "so1",
+      batchId: "so2",
       items: [
         {
           projectId: "p1",
           projectName: "Project One",
           sessionId: "s1",
+          conflictId: null,
           status: "started",
-          link: null,
+          link: "/sessions/s1",
           error: null,
         },
       ],
       unassigned: [{ text: "do something unclear", reason: "Could not assign to a project" }],
     });
     expect(result.items[0]?.status).toBe("started");
+    expect(() =>
+      SendOnceResult.parse({
+        previewId: "so1",
+        batchId: "so2",
+        items: [{ ...result.items[0], status: "lost" }],
+        unassigned: [],
+      }),
+    ).toThrow();
+  });
+
+  it("round-trips a persisted send-once record with live per-part tracking (#24)", () => {
+    const started = {
+      id: "sop1",
+      projectId: "p1",
+      projectName: "Shop",
+      text: "fix the bug in Shop",
+      title: "fix the bug in Shop",
+      sessionId: "s1",
+      conflictId: null,
+      outcome: "started" as const,
+      error: null,
+    };
+    const conflicted = {
+      id: "sop2",
+      projectId: "p2",
+      projectName: "Gallery",
+      text: "restyle the site for Gallery",
+      title: "restyle the site for Gallery",
+      sessionId: null,
+      conflictId: "conflict:1",
+      outcome: "conflict" as const,
+      error: null,
+    };
+    const unassigned = {
+      id: "sop3",
+      projectId: null,
+      projectName: null,
+      text: "do something vague",
+      title: "do something vague",
+      sessionId: null,
+      conflictId: null,
+      outcome: "unassigned" as const,
+      error: null,
+    };
+    const record = SendOnceRecord.parse({
+      id: "so1",
+      originalText: "fix the bug in Shop; restyle the site for Gallery; do something vague",
+      sentAt: ts,
+      parts: [started, conflicted, unassigned],
+    });
+    expect(record.parts).toHaveLength(3);
+    const tracked = SendOnceTrackedRecord.parse({
+      ...record,
+      status: "in_progress",
+      parts: [
+        {
+          ...started,
+          status: "running",
+          sessionStatus: "running",
+          progress: { text: "Fixing the checkout", at: ts },
+          link: "/sessions/s1",
+        },
+        {
+          ...conflicted,
+          status: "conflict",
+          sessionStatus: null,
+          progress: null,
+          link: "/inbox?item=conflict:1",
+        },
+        {
+          ...unassigned,
+          status: "unassigned",
+          sessionStatus: null,
+          progress: null,
+          link: null,
+        },
+      ],
+    });
+    expect(tracked.parts.map((p) => p.status)).toEqual(["running", "conflict", "unassigned"]);
+    expect(SendOnceTrackedRecord.array().parse([tracked])[0]?.id).toBe("so1");
+    const event = { seq: 1, sessionId: null, ts, type: "send_once.created", payload: { record } };
+    expect(EventEnvelope.parse(event)).toEqual(event);
   });
 });

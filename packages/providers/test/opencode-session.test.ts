@@ -112,6 +112,15 @@ const catalog = { pollMs: 10, settlePolls: 2 };
 const adapter = (extra: Partial<OpenCodeAdapterOptions> = {}) =>
   new OpenCodeAdapter({ executable: fakeOpenCode, noGuardPlugin: true, catalog, ...extra });
 
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** Wait for a condition the fake server's log shows (a process exits on its own time). */
 async function waitFor(check: () => boolean, timeoutMs = 4000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -721,6 +730,123 @@ describe("OpenCode session", () => {
     await session.close();
     expect(logged().some((r) => r.kind === "stdin-closed" && r.pid === pid)).toBe(true);
     expect(() => process.kill(pid, 0)).toThrow();
+  });
+
+  // Issue #4: an idle session kept its `opencode serve` (and its memory) for ever.
+  it("closes an idle server and reopens it for the next message, resuming the session", async () => {
+    const a = adapter({ idleTimeoutMs: 150 });
+    const { session, reader } = await open(
+      { model: "anthropic/claude-opus-5-5", effort: "high" },
+      a,
+    );
+    await reader.turn("hello");
+    const token = session.resumeToken();
+    const first = logged().find((r) => r.kind === "start")?.pid as number;
+
+    await waitFor(() => !alive(first));
+    // The idle exit is not a crash: no failed turn, and the token survives for the resume.
+    expect(reader.all.some((e) => e.type === "turn.failed")).toBe(false);
+    expect(session.resumeToken()).toBe(token);
+
+    const events = await reader.turn("hello again");
+    expect(events.at(-1)).toMatchObject({ type: "turn.completed" });
+    // Same OpenCode session (history, model, permissions): resumed, not recreated.
+    expect(session.resumeToken()).toBe(token);
+    expect(requests(/^\/api\/session$/, "POST")).toHaveLength(1);
+    expect(requests(new RegExp(`^/api/session/${token}$`), "GET")).toHaveLength(1);
+    expect(requests(/\/model$/, "POST").at(-1)?.body?.model).toEqual({
+      providerID: "anthropic",
+      id: "claude-opus-5-5",
+      variant: "high",
+    });
+    const permissions = requests(/^\/api\/session\/ses_[^/]+$/, "PATCH").filter(
+      (r) => r.body?.permissions,
+    );
+    expect(permissions).toHaveLength(1);
+    expect(permissions[0]?.body?.permissions).toEqual(
+      expect.arrayContaining([
+        { action: "edit", resource: "*", effect: "ask" },
+        { action: "shell", resource: "*", effect: "ask" },
+      ]),
+    );
+    // A new server process for the resumed session.
+    const starts = logged().filter((r) => r.kind === "start");
+    expect(starts).toHaveLength(2);
+    expect(starts.at(-1)?.pid).not.toBe(first);
+  });
+
+  it("never closes the server during a running turn", async () => {
+    const { session, reader } = await open({}, adapter({ idleTimeoutMs: 150 }));
+    const pid = logged().find((r) => r.kind === "start")?.pid as number;
+    await session.send({ text: "slow", attachments: [] });
+    await reader.until((e) => e.type === "item.delta");
+    // Well past the idle timeout, mid-turn: the server stays.
+    const until = Date.now() + 450;
+    await waitFor(() => Date.now() >= until);
+    expect(alive(pid)).toBe(true);
+    await session.steer?.({ text: "also say hi", attachments: [] });
+    await reader.until(isRootEnd);
+    // Once the turn ends, the idle countdown runs and the server closes.
+    await waitFor(() => !alive(pid));
+  });
+
+  it("never closes the server while an approval is open", async () => {
+    const { session, reader } = await open(
+      { autonomy: "supervised" },
+      adapter({ idleTimeoutMs: 150 }),
+    );
+    const pid = logged().find((r) => r.kind === "start")?.pid as number;
+    let requestId = "";
+    reader.answer = (item) => {
+      requestId = item.requestId;
+      return undefined; // held open below, past the idle timeout
+    };
+    await session.send({ text: "shell", attachments: [] });
+    await reader.until((e) => e.type === "item.started" && e.item.kind === "approval_request");
+    const until = Date.now() + 450;
+    await waitFor(() => Date.now() >= until);
+    expect(alive(pid)).toBe(true);
+    await session.respond(requestId, { kind: "approval", decision: "allow_once" });
+    await reader.until(isRootEnd);
+    await waitFor(() => !alive(pid));
+  });
+
+  it("never closes the server while a question is open", async () => {
+    const { session, reader } = await open(
+      { autonomy: "supervised" },
+      adapter({ idleTimeoutMs: 150 }),
+    );
+    const pid = logged().find((r) => r.kind === "start")?.pid as number;
+    let requestId = "";
+    reader.answer = (item) => {
+      requestId = item.requestId;
+      return undefined; // held open below, past the idle timeout
+    };
+    await session.send({ text: "ask", attachments: [] });
+    await reader.until((e) => e.type === "item.started" && e.item.kind === "user_question");
+    const until = Date.now() + 450;
+    await waitFor(() => Date.now() >= until);
+    expect(alive(pid)).toBe(true);
+    await session.respond(requestId, {
+      kind: "answer",
+      answers: { q0: ["Blue"], q1: ["Small", "Large"] },
+    });
+    await reader.until(isRootEnd);
+    await waitFor(() => !alive(pid));
+  });
+
+  it("never closes the server while a background shell is running", async () => {
+    const { session, reader } = await open({}, adapter({ idleTimeoutMs: 150 }));
+    await reader.turn("background");
+    const token = session.resumeToken();
+    const pid = logged().find((r) => r.kind === "start")?.pid as number;
+    // The turn ended but its shell still runs: past the idle timeout, the server stays.
+    const until = Date.now() + 450;
+    await waitFor(() => Date.now() >= until);
+    expect(alive(pid)).toBe(true);
+    await reader.turn("haltbg");
+    await waitFor(() => !alive(pid));
+    expect(session.resumeToken()).toBe(token);
   });
 });
 

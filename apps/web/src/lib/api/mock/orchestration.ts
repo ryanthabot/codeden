@@ -4,6 +4,9 @@ import {
   type GithubPr,
   type GithubPrDetails,
   type ProjectStatus,
+  type SendOncePreviewPart,
+  type SendOnceRecord,
+  type SendOnceTrackedRecord,
   type Session,
   type StartSessionResponse,
   type WorkSummary,
@@ -110,6 +113,60 @@ export function mockOrchestration(world: MockWorld, deps: Deps): OrchestrationPa
       factory: null,
     };
   };
+  /** Send-once drafts and sent records for the mock (#24), newest first. */
+  const drafts = new Map<string, string>();
+  const sends: SendOnceRecord[] = [];
+  const liveStatus = (
+    status: Session["status"],
+  ): SendOnceTrackedRecord["parts"][number]["status"] => {
+    switch (status) {
+      case "created":
+      case "queued":
+      case "starting":
+        return "queued";
+      case "idle":
+      case "running":
+      case "interrupted":
+        return "running";
+      case "waiting":
+        return "needs_you";
+      case "completed":
+        return "done";
+      case "failed":
+        return "failed";
+      case "stopped":
+        return "stopped";
+    }
+  };
+  const trackedSend = (record: SendOnceRecord): SendOnceTrackedRecord => {
+    const parts = record.parts.map((part) => {
+      const session = part.sessionId
+        ? world.snapshot.sessions.find((s) => s.id === part.sessionId)
+        : undefined;
+      const status = !part.projectId
+        ? ("unassigned" as const)
+        : session
+          ? liveStatus(session.status)
+          : part.outcome === "conflict"
+            ? ("conflict" as const)
+            : ("failed" as const);
+      return {
+        ...part,
+        status,
+        sessionStatus: session?.status ?? null,
+        progress: session?.progress ?? null,
+        link: part.sessionId ? `/sessions/${part.sessionId}` : null,
+      };
+    });
+    const done = parts.every(
+      (p) =>
+        p.projectId === null ||
+        p.status === "done" ||
+        p.status === "failed" ||
+        p.status === "stopped",
+    );
+    return { ...record, parts, status: done ? "done" : "in_progress" };
+  };
   // PR 57's checks move on 20 s after the mock starts, so the next refetch shows a check finish.
   const startedAt = Date.now();
   const live = (p: GithubPrDetails): GithubPrDetails =>
@@ -205,6 +262,88 @@ export function mockOrchestration(world: MockWorld, deps: Deps): OrchestrationPa
           pmMessages: [],
         }),
       notices: () => delay([]),
+      // Send once (#24) in the mock: the same preview -> edit -> send -> track shape, with
+      // sessions created through the mock's own start path and tracked from the snapshot.
+      async previewSendOnce(text) {
+        const projects = world.snapshot.projects.filter((p) => !p.archivedAt);
+        const chunks = text
+          .split(/[\n;]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const parts: SendOncePreviewPart[] = (chunks.length ? chunks : [text]).map((chunk) => {
+          const found = projects.find((p) => chunk.toLowerCase().includes(p.name.toLowerCase()));
+          return {
+            projectId: found?.id ?? null,
+            projectName: found?.name ?? null,
+            text: chunk,
+            title: chunk.slice(0, 80),
+            assigned: found !== undefined,
+            reason: found ? null : "No project named in this part — pick one before sending",
+          };
+        });
+        const id = uid("so");
+        drafts.set(id, text);
+        return delay({ id, originalText: text, parts, createdAt: now() });
+      },
+      async sendOnce(request) {
+        const originalText = drafts.get(request.previewId);
+        if (originalText === undefined) throw new Error("The preview is gone. Start again.");
+        drafts.delete(request.previewId);
+        const batchId = uid("so");
+        const items = [];
+        const unassigned = [];
+        const parts = [];
+        for (const [index, part] of request.parts.entries()) {
+          const partId = uid("sop");
+          if (!part.projectId) {
+            unassigned.push({ text: part.text, reason: "No project assigned" });
+            parts.push({
+              id: partId,
+              projectId: null,
+              projectName: null,
+              text: part.text,
+              title: part.title ?? null,
+              sessionId: null,
+              conflictId: null,
+              outcome: "unassigned" as const,
+              error: null,
+            });
+            continue;
+          }
+          const sessionId = deps.createSession(
+            part.projectId,
+            part.text,
+            `send-once:${batchId}:${index}`,
+          );
+          const projectName =
+            world.snapshot.projects.find((p) => p.id === part.projectId)?.name ??
+            part.projectName ??
+            null;
+          items.push({
+            projectId: part.projectId,
+            projectName,
+            sessionId,
+            conflictId: null,
+            status: "started" as const,
+            error: null,
+            link: `/sessions/${sessionId}`,
+          });
+          parts.push({
+            id: partId,
+            projectId: part.projectId,
+            projectName,
+            text: part.text,
+            title: part.title ?? null,
+            sessionId,
+            conflictId: null,
+            outcome: "started" as const,
+            error: null,
+          });
+        }
+        sends.unshift({ id: batchId, originalText, parts, sentAt: now() });
+        return delay({ previewId: request.previewId, batchId, items, unassigned });
+      },
+      listSendOnce: () => delay(sends.map(trackedSend)),
     },
     github: {
       connection: () => delay(connection),

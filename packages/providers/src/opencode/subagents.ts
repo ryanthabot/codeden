@@ -40,6 +40,11 @@ export class OpenCodeSubagents {
     return this.runs.has(callId);
   }
 
+  /** Whether any subagent run is still going. */
+  get running(): boolean {
+    return [...this.runs.values()].some((r) => !r.done);
+  }
+
   /** The child thread of a running subagent, by its OpenCode session. */
   ctxFor(session: string): ThreadCtx | undefined {
     const run = this.childSessions.get(session);
