@@ -51,17 +51,24 @@ export interface PullRequestDeps extends RunnerDeps {
   repo: SessionRepo;
   /** Brokers the push credential for a runner that doesn't share this disk (§9.2). */
   git?: GitBroker;
+  /** CodeDen's install token: agent-written PR text is redacted against it (§15). */
+  installToken?: string;
 }
 
 const SESSION_MARKER = "<!-- codeden:session=";
 
 /**
  * The PR body: the agent's text, `Fixes #N`, and a footer naming the CodeDen session. The text is
- * agent-written and stays on GitHub, so it is redacted first (#262); the issue link is detected
- * from the original text, before redaction.
+ * agent-written and stays on GitHub, so it is redacted first (#262, #277); the issue link is
+ * detected from the original text, before redaction.
  */
-export function pullRequestBody(text: string, issue: number | null, session: Session): string {
-  const parts = [redactAndCount(text).text.trim()];
+export function pullRequestBody(
+  text: string,
+  issue: number | null,
+  session: Session,
+  knownSecrets: readonly string[] = [],
+): string {
+  const parts = [redactAndCount(text, { known: knownSecrets }).text.trim()];
   if (
     issue &&
     !new RegExp(`\\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\\s+#${issue}\\b`, "i").test(text)
@@ -127,10 +134,14 @@ export async function createPullRequest(
     );
   }
   // The agent writes the title, body and commit message, and they stay on GitHub and in the
-  // repository's history: redact them before they leave the app (#262).
-  const title = redactAndCount(input.title).text;
+  // repository's history: redact them before they leave the app (#262). The install token is a
+  // known secret: it is random with no key or shape around it, so only this masks it (#277).
+  const knownSecrets = deps.installToken ? [deps.installToken] : [];
+  const title = redactAndCount(input.title, { known: knownSecrets }).text;
   const commitMessage =
-    input.commitMessage === undefined ? undefined : redactAndCount(input.commitMessage).text;
+    input.commitMessage === undefined
+      ? undefined
+      : redactAndCount(input.commitMessage, { known: knownSecrets }).text;
 
   let commit: string | null = null;
   const runner = runnerForSession(deps, session.id);
@@ -174,7 +185,9 @@ export async function createPullRequest(
         repo: repo.repo,
         pull_number: existing.number,
         title,
-        ...(input.body !== undefined ? { body: pullRequestBody(input.body, issue, session) } : {}),
+        ...(input.body !== undefined
+          ? { body: pullRequestBody(input.body, issue, session, knownSecrets) }
+          : {}),
       }),
     );
   } else {
@@ -183,7 +196,7 @@ export async function createPullRequest(
         owner: repo.owner,
         repo: repo.repo,
         title,
-        body: pullRequestBody(input.body ?? "", issue, session),
+        body: pullRequestBody(input.body ?? "", issue, session, knownSecrets),
         head: branch,
         base,
         draft: input.draft ?? false,

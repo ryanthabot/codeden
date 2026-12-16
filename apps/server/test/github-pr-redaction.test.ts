@@ -43,4 +43,23 @@ describe("pull request text", () => {
     expect.soft(updated?.title).not.toContain(TOKEN);
     expect.soft(updated?.body).not.toContain(TOKEN);
   });
+
+  it("redacts CodeDen's install token, which has no key or shape around it", async () => {
+    const session = env.addSession();
+    env.dirtyFiles = ["src/app.ts"];
+    const install = env.installToken;
+
+    const result = await env.service.createPullRequest(session.id, {
+      title: `fix: stop leaking ${install}`,
+      body: `Reproduced with the install token ${install} in the header.`,
+      commitMessage: `fix: drop ${install}`,
+    });
+
+    const commit = env.runnerCalls.find((c) => c.name === "git.commit");
+    expect.soft(commit).toMatchObject({ message: expect.not.stringContaining(install) });
+    const opened = env.gh.issues.get(result.number);
+    expect.soft(opened?.title).not.toContain(install);
+    expect.soft(opened?.body).not.toContain(install);
+    expect.soft(opened?.title).toContain("[redacted]");
+  });
 });
