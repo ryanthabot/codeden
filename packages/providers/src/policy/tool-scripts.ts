@@ -114,14 +114,24 @@ function gitScripts(cmd: SimpleCommand, args: string[]): InlineScript[] {
   }
   const sub = args[i]?.toLowerCase() ?? "";
   const rest = args.slice(i + 1);
-  const alias = aliases.get(sub);
-  if (alias) {
-    // git splits the alias value into words itself and runs them as a git command, with the
-    // alias's own arguments after them: judge them as words, not as a shell line, where a `#`
-    // would hide the rest and a quoted argument would be split.
-    const words = aliasWords(alias);
-    const script = ran(cmd, ["git", ...words, ...rest]);
-    out.push({ ...script, dynamic: [...words, ...rest].some((w) => expands(cmd, w)) });
+  // git splits an alias value into words itself and runs them as a git command, with the
+  // alias's own arguments after them: judge them as words, not as a shell line, where a `#`
+  // would hide the rest and a quoted argument would be split. It expands the result again while
+  // it names another alias, and refuses a loop, so the chain is followed to the command it runs.
+  let words = args.slice(i);
+  const seen = new Set<string>();
+  let expanded = false;
+  for (;;) {
+    const name = words[0]?.toLowerCase() ?? "";
+    const alias = aliases.get(name);
+    if (!alias || seen.has(name)) break;
+    seen.add(name);
+    expanded = true;
+    words = [...aliasWords(alias), ...words.slice(1)];
+  }
+  if (expanded) {
+    const script = ran(cmd, ["git", ...words]);
+    out.push({ ...script, dynamic: words.some((w) => expands(cmd, w)) });
   }
   const exec = GIT_EXEC[sub];
   for (const [k, arg] of rest.entries()) {

@@ -68,6 +68,22 @@ describe("git -c aliases", () => {
   it("does not read a # in an alias argument as a comment", () => {
     expect(action(`git -c "alias.x=rebase" x "#" -x "rm -rf /other"`)).toBe("outside_worktree");
   });
+
+  it("follows an alias that expands to another alias, as git does", () => {
+    // #254: git expands aliases recursively; judging only one level sees `git b`, an unknown
+    // subcommand, and misses `git branch -D` (or `rebase -x`).
+    expect(action("git -c alias.a=b -c 'alias.b=branch -D' a foo")).toBe("git_destructive");
+    expect(action("git -c 'alias.a=b -D' -c alias.b=branch a foo")).toBe("git_destructive");
+    expect(action(`git -c alias.a=b -c 'alias.b=rebase' a -x "rm -rf /other"`)).toBe(
+      "outside_worktree",
+    );
+    expect(action("git -c alias.a=b -c alias.b=status a")).toBeNull();
+    expect(action("git -c alias.a=b -c 'alias.b=!rm -rf /' a")).toBe("outside_worktree");
+  });
+
+  it("stops at an alias loop, which git refuses to run", () => {
+    expect(action("git -c alias.a=b -c alias.b=a a")).toBeNull();
+  });
 });
 
 describe("git long-option prefixes", () => {
