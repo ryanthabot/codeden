@@ -5,7 +5,7 @@ import { startIntegrator } from "./integrator";
 import { awaitingStart, awaitingStartNote } from "./late-start";
 import { failItem } from "./outcomes";
 import { prGone } from "./pr-gone";
-import { REBASE_WHY, rebasePrompt } from "./prompts";
+import { commitPrompt, REBASE_WHY, rebasePrompt } from "./prompts";
 import { providerFailure, providerWide } from "./provider-failure";
 import { rebuild } from "./rebuild";
 import { owedRecheck, recheckOf, settleRecheck } from "./recheck";
@@ -36,6 +36,8 @@ const REBASE_START = "rebase_start_";
 /** Per head commit: when it was first seen (its CI clock) and when its worktree was restored. */
 const HEAD = "head_";
 const RESTORE = "restore_";
+/** `commit_<sha>`: the builder was asked to commit and push its dirty worktree for the audit. */
+const COMMIT = "commit_";
 /** The head a conflict started on (`conflict_from_<sha>`), until the conflict is resolved. */
 const CONFLICT_FROM = "conflict_from_";
 /**
@@ -107,6 +109,7 @@ export function trackHead(
   const otherHead = (k: string) =>
     (k.startsWith(HEAD) && k !== key) ||
     (k.startsWith(RESTORE) && k !== `${RESTORE}${sha}`) ||
+    (k.startsWith(COMMIT) && k !== `${COMMIT}${sha}`) ||
     (k.startsWith(UPDATE) && k !== `${UPDATE}${sha}`) ||
     (k.startsWith(MAIN_RED) && k !== `${MAIN_RED}${sha}`) ||
     (k.startsWith(STRICT) && k !== `${STRICT}${sha}`) ||
@@ -234,9 +237,7 @@ export function letGoPrAgent(
 
 /**
  * Ask the PR's agent to rebase, counted as the next request of the current conflict (plus any
- * `also` nudges). Recorded once the message is delivered, so a failed send is retried. The
- * message brings an archived agent back; for finished work cleanup archives it again after.
- * Nothing is sent for a PR that merged or closed since the step read it (`pr-gone.ts`).
+ * `also` nudges). Nothing is sent for a PR that merged or closed since the step read it.
  */
 async function askToRebase(
   ctx: FactoryContext,
@@ -247,15 +248,35 @@ async function askToRebase(
   note: string,
   also: string[] = [],
 ): Promise<void> {
-  if (prGone(ctx, item)) return;
   const ask = rebaseAsks(item) + 1;
+  await askAgent(ctx, item, agent, rebasePrompt(item, baseBranchOf(project), why, ask), note, [
+    `${REBASE}${ask}`,
+    ...also,
+  ]);
+}
+
+/**
+ * Message the PR's agent and record the `marks` nudges once it is delivered, so a failed send
+ * is retried. The message brings an archived agent back; for finished work cleanup archives it
+ * again after. Nothing is sent for a PR that merged or closed since the step read it
+ * (`pr-gone.ts`).
+ */
+async function askAgent(
+  ctx: FactoryContext,
+  item: FactoryItem,
+  agent: Session,
+  text: string,
+  note: string,
+  marks: string[],
+): Promise<void> {
+  if (prGone(ctx, item)) return;
   const at = ctx.now().toISOString();
-  await ctx.sessions.message(agent.id, rebasePrompt(item, baseBranchOf(project), why, ask));
-  const marks = Object.fromEntries([`${REBASE}${ask}`, ...also].map((k) => [k, at]));
+  await ctx.sessions.message(agent.id, text);
+  const recorded = Object.fromEntries(marks.map((k) => [k, at]));
   ctx.store.updateItem(item.id, (i) => ({
     ...i,
     note,
-    nudges: { ...i.nudges, ...marks },
+    nudges: { ...i.nudges, ...recorded },
     sessionsArchivedAt:
       agent.archivedAt && FINISHED_STAGES.includes(i.stage) ? null : i.sessionsArchivedAt,
   }));
@@ -363,5 +384,42 @@ export async function restoreForAudit(
     loop,
     item,
     "The builder's worktree was cleaned up and could not be brought back for the audit: message the builder session to restore it, then retry",
+  );
+}
+
+/**
+ * The audit is required but the builder's worktree has uncommitted changes (or untracked files),
+ * so it can't certify the PR head: ask the builder to commit and push them, which moves the head
+ * and lets the audit run on it. Once per head; when its turn ends and the worktree is still
+ * dirty, the item fails, saying so, instead of waiting forever (like `restoreForAudit`).
+ */
+export async function commitForAudit(
+  ctx: FactoryContext,
+  project: Project,
+  loop: FactoryLoop,
+  item: FactoryItem,
+  builder: Session,
+  headSha: string | null,
+): Promise<FactoryLoop> {
+  const key = `${COMMIT}${headSha ?? "unknown"}`;
+  const asked = item.nudges[key];
+  if (!asked) {
+    if (!repairSlot(ctx, project, item, builder)) {
+      const waiting =
+        "The builder's worktree has uncommitted changes: waiting for a free agent to commit and push them for the audit";
+      ctx.store.updateItem(item.id, (i) => ({ ...i, note: waiting }), { touch: false });
+      return loop;
+    }
+    const note =
+      "The builder's worktree has uncommitted changes: asking it to commit and push for the audit";
+    await askAgent(ctx, item, builder, commitPrompt(item), note, [key]);
+    return loop;
+  }
+  if (isBusy(builder) || Date.parse(builder.updatedAt) <= Date.parse(asked)) return loop;
+  return failItem(
+    ctx,
+    loop,
+    item,
+    "The builder's worktree still has uncommitted changes after it was asked to commit and push: message the builder session to commit or discard them, then retry",
   );
 }

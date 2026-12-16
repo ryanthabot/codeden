@@ -17,13 +17,14 @@ import type { FactoryPr, PrEvidence } from "./github-port";
 import { inheritedCi } from "./inherited-ci";
 import { stopBeforeAgentTurn } from "./item-budget";
 import { prDecidedOutside, readyForYou } from "./merge";
-import { escalate, failItem, markStuck, runAudit } from "./outcomes";
+import { type AuditResult, escalate, failItem, markStuck, runAudit } from "./outcomes";
 import { changedPaths, clearFailures, isUiFile, withVisionFile } from "./policy";
 import { decidedPr } from "./pr-gone";
 import { joinQueue, leaveQueue } from "./queue";
 import {
   advanceConflicting,
   baseBranchOf,
+  commitForAudit,
   restoreForAudit,
   settleConflict,
   trackedHead,
@@ -144,7 +145,7 @@ export async function advanceVerifying(
   if (!remote)
     carryAuditOver(item, pr, auditKey, builder?.id, builder?.runnerId, loop.tuning.auditCommand);
   /** This tick's audit when it couldn't certify the head: shown, never cached. */
-  let notCertified: { ok: boolean; detail: string; pending?: boolean } | null = null;
+  let notCertified: AuditResult | null = null;
   // The audit runs in the builder's settled worktree: not once cleanup removed it, not while
   // the builder is mid-turn, and not on a head a rebase is about to replace. Until then it is
   // pending (still required before a merge), never skipped. A local audit that can't certify
@@ -243,6 +244,14 @@ export async function advanceVerifying(
       return (
         (await beforeAgentTurn(current)) ??
         restoreForAudit(ctx, project, loop, current, builder, pr.headSha)
+      );
+    }
+    // The audit is due but the builder's worktree is dirty: ask it to commit and push, once
+    // per head; when its turn ends still dirty, the item fails instead of waiting forever.
+    if (auditConfigured && notCertified?.dirty && builder) {
+      return (
+        (await beforeAgentTurn(current)) ??
+        commitForAudit(ctx, project, loop, current, builder, pr.headSha)
       );
     }
     const review = checks.find((c) => c.name === "review")?.state;

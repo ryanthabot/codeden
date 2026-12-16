@@ -374,6 +374,18 @@ export function rebasePrompt(item: FactoryItem, branch: string, why: string, ask
   ].join("\n");
 }
 
+/**
+ * Ask the builder to commit and push what is uncommitted in its worktree: the factory's audit
+ * runs there and can only certify the PR head on a clean checkout. Not a revise round.
+ */
+export function commitPrompt(item: FactoryItem): string {
+  return [
+    `**Commit**: your pull request${item.pr ? ` #${item.pr.number}` : ""} is in verification and the factory's audit runs in your worktree, but it has uncommitted changes or untracked files, so the audit can't certify the pull request's head.`,
+    "Commit the work that belongs to this pull request and remove leftover files you don't need, then push it so the PR's head is what your worktree has (call `create_pull_request` again to update the PR) and call `finish`.",
+    "Change nothing else. This doesn't count as a revise round; the merge checks run again on the new head.",
+  ].join("\n");
+}
+
 /** A review verdict that arrived after a revise round started: its findings join that round. */
 export function lateReviewPrompt(item: FactoryItem, verdict: ReviewVerdict): string {
   const unmet = verdict.criteria
