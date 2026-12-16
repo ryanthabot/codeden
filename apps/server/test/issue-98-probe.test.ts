@@ -118,6 +118,7 @@ function setup(opts: { holdStart?: boolean } = {}) {
       return [waiting];
     },
     restoreQueued: (messages: QueuedMessage[]) => void restored.push(...messages),
+    flushOutbox: async () => {},
     adoptQueued: (id: string, messages: unknown[]) => void adopted.push({ id, messages }),
     update: async (id: string, req: Partial<Session>) => repo.update(id, (s) => ({ ...s, ...req })),
     start: async (request: { provider?: string; model?: string }) => {
