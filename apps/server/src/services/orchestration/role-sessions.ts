@@ -41,7 +41,15 @@ export interface FallbackPlan {
 }
 
 /** How a role's session is replaced: why, and where the new one starts when not as settings say. */
-type Replacement = { why: ReplaceReason } & Partial<FallbackPlan>;
+type Replacement = {
+  why: ReplaceReason;
+  /**
+   * Whether the change may still be made: the switch that asked for it was abandoned (timeout,
+   * Stop, new message) meanwhile. Checked before each step that can't be taken back; a
+   * retirement it crossed is put back.
+   */
+  alive?: () => boolean;
+} & Partial<FallbackPlan>;
 
 const MOVED: Replacement = { why: "moved" };
 
@@ -235,6 +243,7 @@ export class RoleSessions {
     always: boolean,
     given: Replacement = MOVED,
   ): Promise<Session | undefined> {
+    const alive = given.alive ?? (() => true);
     // A reset on the provider the session never left: change its model in place, history kept.
     if (existing && given.why === "reset" && given.provider === existing.provider) {
       const updated = await this.deps.sessions.update(existing.id, {
@@ -249,8 +258,15 @@ export class RoleSessions {
       return updated;
     }
     const key = keyOf(role, projectId);
+    if (!alive()) return undefined;
     const queued = existing ? await this.retire(existing, given.why) : [];
     if (existing) this.retired.set(key, { session: existing, plan: given });
+    if (!alive()) {
+      // Abandoned while the session was retired: the role keeps it, and the automatic retry
+      // continues the failed turn there.
+      this.restore(existing, queued, key);
+      return undefined;
+    }
     if (!always && queued.length === 0) return undefined;
     // A role retired earlier with nothing to hand over is created as that change planned it.
     const replaced = this.retired.get(key);
@@ -266,10 +282,29 @@ export class RoleSessions {
       }
       throw error;
     }
+    if (!alive()) {
+      // Abandoned while the new session started: nothing was sent to it, so it is retired
+      // again and the old one put back.
+      this.deps.repo.update(created.id, (s) => ({ ...s, archivedAt: new Date().toISOString() }));
+      this.restore(existing, queued, key);
+      return undefined;
+    }
     this.deps.sessions.adoptQueued(created.id, [...(plan.first ? [plan.first] : []), ...queued]);
     this.retired.delete(key);
     if (replaced) this.deps.onMoved?.(replaced.session, created, plan.why);
     return created;
+  }
+
+  /**
+   * Undo a retirement an abandoned change no longer wants: the old session is the role's again
+   * and its queued messages go back. It was stopped; the next message resumes it.
+   */
+  private restore(existing: Session | undefined, queued: QueuedMessage[], key: string): void {
+    if (existing) {
+      this.deps.repo.update(existing.id, (s) => (s.archivedAt ? { ...s, archivedAt: null } : s));
+    }
+    this.deps.sessions.restoreQueued(queued);
+    this.retired.delete(key);
   }
 
   /**
@@ -358,16 +393,22 @@ export class RoleSessions {
    * The role's provider hit its usage limit (§8.1): replace `session`, the role's current one,
    * with a new one on `plan.provider`, as one step with a provider move, and send the failed
    * turn's message again there, ahead of what waited in the queue. Undefined (nothing changed)
-   * when the session is no longer the role's, is changing, or runs a turn again.
+   * when the session is no longer the role's, is changing, or runs a turn again. `alive` says
+   * whether the switch that asked is still deciding: once it is false, nothing more is sent
+   * and a retirement it crossed is put back.
    */
-  async fallBack(session: Session, plan: FallbackPlan): Promise<Session | undefined> {
+  async fallBack(
+    session: Session,
+    plan: FallbackPlan,
+    alive?: () => boolean,
+  ): Promise<Session | undefined> {
     const role = session.role as OrchestrationRole;
     const key = keyOf(role, session.projectId);
     const current = this.find(role, session.projectId);
     if (this.changing.has(key) || current?.id !== session.id) return undefined;
     if (isActiveSession(current) || this.deps.sessions.isDelivering(current.id)) return undefined;
     return this.exclusive(key, () =>
-      this.replace(current, role, session.projectId, true, { why: "limit", ...plan }),
+      this.replace(current, role, session.projectId, true, { why: "limit", ...plan, alive }),
     );
   }
 

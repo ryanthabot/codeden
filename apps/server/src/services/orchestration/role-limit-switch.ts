@@ -369,13 +369,15 @@ export class RoleLimitSwitch {
       return true;
     }
     if (!alive()) return false;
-    const created = await this.deps.roles.fallBack(session, {
-      provider: next.provider,
-      model: next.model,
-      effort,
-      fallback,
-      first,
-    });
+    // The fallback retires the role session and sends the failed turn's message to the new
+    // one: once the timeout (or a Stop, or a new message) released the turn, it must not.
+    const canAct = () => alive() && !hit.cancelled;
+    const created = await this.deps.roles.fallBack(
+      session,
+      { provider: next.provider, model: next.model, effort, fallback, first },
+      canAct,
+    );
+    if (!canAct()) return false;
     if (created) this.lastSent.delete(sessionId);
     return true;
   }
