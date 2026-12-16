@@ -34,7 +34,7 @@ const session = (over: Partial<Session> = {}): Session =>
 
 function env(opts: {
   providers?: ProviderInfo[];
-  settings?: string[];
+  settings?: (string | { provider: string; model: string })[];
   clock?: () => number;
   ready?: () => Promise<string[]>;
   /** Whether a session update fails now (the runner is away or draining). */
@@ -79,7 +79,9 @@ function env(opts: {
             pm: {
               provider: "opencode",
               model: "a",
-              models: (opts.settings ?? ["b"]).map((model) => ({ provider: "opencode", model })),
+              models: (opts.settings ?? ["b"]).map((model) =>
+                typeof model === "string" ? { provider: "opencode", model } : model,
+              ),
             },
           },
         }),
@@ -466,6 +468,31 @@ describe("RoleLimitSwitch", () => {
     e.switcher.onEvents([failed()]);
     await e.switcher.idle();
     expect(e.updates.length).toBe(1);
+  });
+
+  it("releases the continuation when the fallback is refused", async () => {
+    const takenOver: string[] = [];
+    const released: string[] = [];
+    const e = env({
+      providers: [provider("opencode", [{ id: "a" }]), provider("other", [{ id: "x" }])],
+      settings: [{ provider: "other", model: "x" }],
+      ready: async () => ["opencode", "other"],
+      continuations: {
+        hold: () => {},
+        takenOver: (id, turn) => void takenOver.push(`${id}:${turn}`),
+        release: (id, turn) => void released.push(`${id}:${turn}`),
+      },
+    });
+    e.switcher.sending(session(), input, "user");
+    e.switcher.onEvents([failed()]);
+    await e.switcher.idle();
+    // The move to another provider was needed, but the role could not make it (another
+    // change of it is under way, or a turn runs again): nothing continued the failed turn.
+    expect(e.fallBack).toHaveBeenCalled();
+    expect(takenOver).toEqual([]);
+    expect(released).toEqual(["s1:u1"]);
+    // Its message is not lost: it goes back in the session's queue.
+    expect(e.queued).toEqual([{ id: "s1", messages: [{ input, from: "user" }] }]);
   });
 
   it("does not continue the turn when the switch finishes after its timeout", async () => {

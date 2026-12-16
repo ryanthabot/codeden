@@ -419,7 +419,15 @@ export class RoleLimitSwitch {
       canAct,
     );
     if (!canAct()) return false;
-    if (created) this.lastSent.delete(sessionId);
+    // The role could not be moved (another change of it is under way, or a turn runs again):
+    // nothing was sent to a new session, so the failed turn's message goes back in this
+    // session's queue, and the turn is released to the automatic retry instead of reported
+    // as taken over.
+    if (!created) {
+      if (first) this.deps.sessions.adoptQueued(sessionId, [first]);
+      return false;
+    }
+    this.lastSent.delete(sessionId);
     return true;
   }
 
