@@ -98,7 +98,7 @@ export function FolderBrowser({
               type="button"
               onClick={() => setPath(p.path)}
               className={cn(
-                "flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:min-h-8 sm:w-full",
+                "flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:min-h-11 sm:w-full",
                 current === p.path && "bg-accent text-foreground",
               )}
             >
@@ -124,7 +124,7 @@ export function FolderBrowser({
             <div
               key={e.path}
               className={cn(
-                "group flex h-8 w-full items-center rounded-md text-[13px] hover:bg-accent/70",
+                "group flex h-8 w-full items-center rounded-md text-[13px] hover:bg-accent/70 pointer-coarse:min-h-11",
                 value === e.path && "bg-primary/10 ring-1 ring-primary/40",
               )}
             >
@@ -132,7 +132,7 @@ export function FolderBrowser({
                 type="button"
                 onClick={() => onChange(e.path)}
                 onDoubleClick={() => setPath(e.path)}
-                className="flex h-full min-w-0 flex-1 items-center gap-2 px-2 text-left"
+                className="flex h-full min-w-0 flex-1 items-center gap-2 px-2 text-left pointer-coarse:min-h-11"
               >
                 {e.isGitRepo ? (
                   <FolderGit2 className="size-4 shrink-0 text-primary" />
@@ -149,7 +149,7 @@ export function FolderBrowser({
               <button
                 type="button"
                 onClick={() => setPath(e.path)}
-                className="mr-1 flex size-6 shrink-0 items-center justify-center rounded opacity-0 group-hover:opacity-100 hover:bg-background focus-visible:opacity-100 touch:opacity-100"
+                className="mr-1 flex size-6 shrink-0 items-center justify-center rounded opacity-0 group-hover:opacity-100 hover:bg-background focus-visible:opacity-100 touch:opacity-100 pointer-coarse:size-11"
                 aria-label={`Open ${e.name}`}
               >
                 <ChevronRight className="size-3.5" />
