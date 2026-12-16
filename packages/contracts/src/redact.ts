@@ -163,7 +163,10 @@ function hideable(raw: string, mask: string, loose: boolean): boolean {
   }
   if (quoted) return true;
   if (/[()]/.test(value)) return false;
-  return loose || (/\d/.test(value) && value.length >= 6);
+  // A number after a secret-named key can be short and still be a secret (a 4-digit PIN),
+  // while a mixed value must look random: six characters with a digit.
+  const minLength = /^\d+$/.test(value) ? 4 : 6;
+  return loose || (/\d/.test(value) && value.length >= minLength);
 }
 
 /**
@@ -234,15 +237,34 @@ const keyValues: Rule = (text, mask) => {
   return { text: out + text.slice(last), count };
 };
 
+/** An extension that reads as a file's: short, starting with a letter (`ts`, `js`, `json5`). */
+const FILE_EXTENSION = /^[a-z][a-z0-9]{0,4}$/i;
+
+/**
+ * Whether a dotted key names a file (`token.ts`, `/app/src/token.ts`) rather than a config
+ * entry (`db.password`): its last dot is followed by a short extension, and its last word
+ * doesn't name a secret (`api.token`, `secret.key`).
+ */
+function fileKey(key: string): boolean {
+  const dot = key.lastIndexOf(".");
+  if (dot < 0 || !FILE_EXTENSION.test(key.slice(dot + 1))) return false;
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  return !secretWord(words.at(-1) ?? "", words.at(-2));
+}
+
 /**
  * Whether `key: value` is a source location rather than a secret: a stack frame reads
  * `at token.ts:123:45`, so the key is a file name and the value a line and column. A
  * `line:column` pair is never a secret; a bare number only after a file name, since
- * `token: 1234567` may be one.
+ * `token: 1234567` or `db.password: 123456` may be one.
  */
 function isLocation(key: string, value: string): boolean {
   if (!/^\d+(?::\d+)?$/.test(value)) return false;
-  return value.includes(":") || key.includes(".");
+  return value.includes(":") || fileKey(key);
 }
 
 /** `--token abc`, `--password=hunter2`. */
