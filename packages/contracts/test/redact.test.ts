@@ -181,6 +181,24 @@ describe("redactAndCount: no false positives", () => {
     }
   });
 
+  it("keeps stack-frame line and column numbers", () => {
+    for (const frame of [
+      "    at token.ts:123:45",
+      "    at password.ts:10:2",
+      "    at auth.ts:123:45",
+      "    at Object.<anonymous> (/app/src/token.ts:123:45)",
+      "    at C:\\app\\token.ts:123:45",
+      "Error: boom\n    at token.ts:1234567\n    at async Promise.all (index 0)",
+    ]) {
+      expect(redactAndCount(frame), frame).toEqual({ text: frame, count: 0 });
+    }
+    // A location doesn't stop a secret-named key elsewhere from hiding its value.
+    expect(hide("GITHUB_TOKEN=abc")).toBe(`GITHUB_TOKEN=${REDACTED}`);
+    expect(hide("token: abc123")).toBe(`token: ${REDACTED}`);
+    expect(hide("password: hunter2")).toBe(`password: ${REDACTED}`);
+    expect(hide("token: 1234567")).toBe(`token: ${REDACTED}`);
+  });
+
   it("masks long opaque strings only when asked (the pixel scene)", () => {
     const sha = "3f786850e387550fdab836ed7e6dc881de23001b";
     expect(redactAndCount(`sha ${sha}`).text).toBe(`sha ${sha}`);

@@ -221,6 +221,8 @@ const keyValues: Rule = (text, mask) => {
     const value = VALUE.exec(text)?.[0];
     if (!value) continue;
     KEY_SEP.lastIndex = start + value.length;
+    // A stack frame's line and column are not a secret, whatever the file is called.
+    if (isLocation(key, value)) continue;
     // An assignment in env, shell, ini or URL style (`DB_PASSWORD=…`, `_authToken=…`,
     // `?token=…`) hides whatever it is given.
     const loose = sep === "=" || (/^[A-Z][A-Z0-9_]*$/.test(key) && sep.includes("="));
@@ -231,6 +233,17 @@ const keyValues: Rule = (text, mask) => {
   }
   return { text: out + text.slice(last), count };
 };
+
+/**
+ * Whether `key: value` is a source location rather than a secret: a stack frame reads
+ * `at token.ts:123:45`, so the key is a file name and the value a line and column. A
+ * `line:column` pair is never a secret; a bare number only after a file name, since
+ * `token: 1234567` may be one.
+ */
+function isLocation(key: string, value: string): boolean {
+  if (!/^\d+(?::\d+)?$/.test(value)) return false;
+  return value.includes(":") || key.includes(".");
+}
 
 /** `--token abc`, `--password=hunter2`. */
 const option: Rewrite = (mask, _match, [flag = "", sep = "", value = ""]) =>
