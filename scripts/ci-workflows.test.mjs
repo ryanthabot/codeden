@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { runsPackedCli, workflowCommands } from "./ci-workflows.mjs";
 
 /**
  * `curl` piped into another command, e.g. `curl -sf URL | grep -q x`: quoted strings are skipped,
@@ -15,11 +16,7 @@ const CURL_PIPED = /\bcurl\b(?:"[^"]*"|'[^']*'|[^"'|;&\n]|&(?!&))*\|(?!\|)/;
 
 /** The lines of a workflow (continuations joined, comments dropped) where curl is piped. */
 function curlPipes(text) {
-  return text
-    .replace(/\\\r?\n\s*/g, " ")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => !line.startsWith("#") && CURL_PIPED.test(line));
+  return workflowCommands(text).filter((line) => CURL_PIPED.test(line));
 }
 
 const WORKFLOWS = fileURLToPath(new URL("../.github/workflows/", import.meta.url));
@@ -105,9 +102,8 @@ describe("CI workflows", () => {
   // same script: an inline copy in either workflow could drift from the other.
   it("runs the packed CLI check in CI and in the upstream sync", () => {
     for (const name of ["ci.yml", "upstream-sync.yml"]) {
-      expect(readFileSync(join(WORKFLOWS, name), "utf8"), name).toContain(
-        "scripts/check-packed-cli.sh",
-      );
+      const text = readFileSync(join(WORKFLOWS, name), "utf8");
+      expect(runsPackedCli(text), name).toBe(true);
     }
   });
 
