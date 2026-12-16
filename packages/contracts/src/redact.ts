@@ -332,9 +332,9 @@ const RULES: readonly Rule[] = [
   // JSON Web Tokens, starting where a run of token characters starts.
   regexRule(/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, whole),
   keyValues,
-  // --token abc, --password=hunter2
+  // --token abc, --password=hunter2, --api_key abc, --secret-key abc
   regexRule(
-    /(?<![\w-])(--?(?:api-?key|access-?key|secret|client-?secret|token|auth-?token|password|passwd|pass))(=|[ \t]+)("[^"\n]*"|'[^'\n]*'|[^\s"'`,;]+)/gi,
+    /(?<![\w-])(--?(?:api[-_]?key|access[-_]?key|secret[-_]?key|private[-_]?key|secret|client[-_]?secret|token|auth[-_]?token|password|passwd|pass))(=|[ \t]+)("[^"\n]*"|'[^'\n]*'|[^\s"'`,;]+)/gi,
     option,
   ),
 ];

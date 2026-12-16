@@ -140,6 +140,33 @@ describe("redactAndCount: KEY=value", () => {
     for (const [input, output] of lines) expect(hide(input as string), input).toBe(output);
   });
 
+  it("hides options with underscore spellings and key flags (--api_key, --secret_key)", () => {
+    const lines = [
+      ["--api-key abc123def", `--api-key ${REDACTED}`],
+      ["--api_key abc123def", `--api_key ${REDACTED}`],
+      ["--access-key abc123def", `--access-key ${REDACTED}`],
+      ["--access_key abc123def", `--access_key ${REDACTED}`],
+      ["--client-secret abc123def", `--client-secret ${REDACTED}`],
+      ["--client_secret abc123def", `--client_secret ${REDACTED}`],
+      ["--auth-token abc123def", `--auth-token ${REDACTED}`],
+      ["--auth_token abc123def", `--auth_token ${REDACTED}`],
+      ["--secret-key abc123def", `--secret-key ${REDACTED}`],
+      ["--secret_key abc123def", `--secret_key ${REDACTED}`],
+      ["--private-key abc123def", `--private-key ${REDACTED}`],
+      ["--private_key abc123def", `--private_key ${REDACTED}`],
+      ["--api_key=abc123def", `--api_key=${REDACTED}`],
+      ["--client_secret=abc123def", `--client_secret=${REDACTED}`],
+      ["--auth_token=abc123def", `--auth_token=${REDACTED}`],
+      ["--access_key=abc123def", `--access_key=${REDACTED}`],
+      ["--secret_key=abc123def", `--secret_key=${REDACTED}`],
+      ["--private_key=abc123def", `--private_key=${REDACTED}`],
+    ];
+    for (const [input, output] of lines) expect(hide(input as string), input).toBe(output);
+    for (const plain of ["--secret-scanning enabled", "--keyboard us", "--tokenizer fast"]) {
+      expect(redactAndCount(plain), plain).toEqual({ text: plain, count: 0 });
+    }
+  });
+
   it("counts each hidden value once, and a second pass changes nothing", () => {
     const text = `GITHUB_TOKEN=ghp_${rep("A1b2C3d4", 5)} API_KEY=abc123`;
     const once = redactAndCount(text);
