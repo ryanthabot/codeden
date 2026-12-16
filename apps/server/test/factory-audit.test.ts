@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { runTool } from "../src/services/exec";
 import type { FactoryContext } from "../src/services/factory/context";
 import { runAudit } from "../src/services/factory/outcomes";
+import { createFactoryEnv, type FactoryEnv } from "./support/factory-env";
+import { factorySteps } from "./support/factory-steps";
 import { removeTree } from "./support/remove-tree";
 
 /**
@@ -75,5 +77,55 @@ describe("the local audit certifies only the PR head", () => {
     const result = await audit(dir, head(dir), "node audit.mjs");
     expect(result).toMatchObject({ ok: false, pending: true });
     expect(result.detail).toMatch(/after the audit/i);
+  });
+});
+
+/**
+ * A head GitHub makes with update-branch (the merge queue, inherited CI, a CI kick) only merged
+ * the default branch in: the audit that ran on the head before it still holds. `carryAuditOver`
+ * does that from the `update_<sha>` mark each of those paths records.
+ */
+describe("the audit of a head before an update-branch", () => {
+  let env: FactoryEnv;
+  afterEach(() => env?.close());
+  const { item, tick, enable, verifying } = factorySteps(() => env);
+
+  it("is kept after a CI kick updates the branch", async () => {
+    let head = "";
+    // The builder's worktree is a clean checkout at whatever head the test says: the audit's
+    // checkout reads pass, so a head without a cached result runs the audit command again.
+    env = createFactoryEnv({
+      exec: async (command, args) => {
+        const read = command === "git" && (args[0] === "rev-parse" || args[0] === "status");
+        return {
+          code: 0,
+          stdout: read && args[0] === "rev-parse" ? `${head}\n` : "",
+          stderr: "",
+          notFound: false,
+          timedOut: false,
+          path: null,
+        };
+      },
+    });
+    await enable("dark_factory", { tuning: { auditCommand: "fake-audit" } });
+    env.gh.actions = false;
+    const { id, pr } = await verifying("none");
+    head = pr.headSha as string;
+    await tick();
+    const audits = () => env.execs.filter((e) => e.command === "fake-audit");
+    expect(audits()).toHaveLength(1);
+    // Main moves, CI never started: the kick brings the PR up to date on GitHub (a new head).
+    env.gh.pushMain(["other.ts"]);
+    env.factory.data.updateItem(id, (i) => ({
+      ...i,
+      nudges: { ...i.nudges, ci_kick: env.now().toISOString() },
+    }));
+    await tick();
+    expect(env.gh.updates.map((u) => u.expectedHeadSha)).toEqual([head]);
+    head = pr.headSha as string;
+    await tick();
+    // The audit result of the old head is the new head's too: it doesn't run again.
+    expect(audits()).toHaveLength(1);
+    expect(item(id).nudges[`head_${head}`]).toBeTruthy();
   });
 });
