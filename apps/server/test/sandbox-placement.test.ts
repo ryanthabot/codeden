@@ -9,7 +9,7 @@ import { BackendError } from "../src/execution/backend";
 import { CREDENTIALS_UNAVAILABLE } from "../src/execution/sandboxes";
 import { type Exec, runTool } from "../src/services/exec";
 import type { GitBroker } from "../src/services/git-broker";
-import { waitUntil } from "./support/harness";
+import { TEST_AVAILABLE_MEMORY, waitUntil } from "./support/harness";
 import { storedReply } from "./support/link-turn";
 import { removeTree } from "./support/remove-tree";
 import { ScriptedBackend } from "./support/scripted-backend";
@@ -68,6 +68,7 @@ function serverOptions(): StartServerOptions {
     github: { sync: false },
     gitBroker,
     executionBackends: { docker: backend },
+    availableMemory: async () => TEST_AVAILABLE_MEMORY,
   };
 }
 

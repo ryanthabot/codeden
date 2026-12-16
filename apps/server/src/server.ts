@@ -160,6 +160,8 @@ export interface StartServerOptions {
   networkInterfaces?: () => InterfaceMap;
   /** How many sessions may open at once per runner (#5); the machine's size by default. */
   parallelStarts?: number;
+  /** Free memory for the shared turn limit (tests pin it; default: the OS's available memory). */
+  availableMemory?: () => Promise<number>;
   log?: (message: string) => void;
 }
 
@@ -299,6 +301,7 @@ async function startOwnedServer(
     autoRetry: opts.autoRetry,
     gitBroker: opts.gitBroker,
     parallelStarts: opts.parallelStarts,
+    availableMemory: opts.availableMemory,
     log,
   });
   // Find out early whether `generate_image` can be offered to agents.

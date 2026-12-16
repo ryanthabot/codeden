@@ -15,7 +15,7 @@ import { listSessionFiles, readSessionFile } from "../src/services/files/session
 import type { GitBroker } from "../src/services/git-broker";
 import { isRemoteRunner } from "../src/services/runner-port";
 import { sampleSession } from "./helpers";
-import { waitUntil } from "./support/harness";
+import { TEST_AVAILABLE_MEMORY, waitUntil } from "./support/harness";
 import { type InProcessLink, startInProcessLink } from "./support/in-process-link";
 import { storedReply } from "./support/link-turn";
 import { removeTree } from "./support/remove-tree";
@@ -143,6 +143,7 @@ beforeEach(async () => {
     exec: nothingInstalled,
     github: { sync: false },
     gitBroker,
+    availableMemory: async () => TEST_AVAILABLE_MEMORY,
     log: (message) => logs.push(message),
   });
   client = server.runners.add({

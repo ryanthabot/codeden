@@ -13,7 +13,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type RunningServer, type StartServerOptions, startServer } from "../src";
-import { waitUntil } from "./support/harness";
+import { TEST_AVAILABLE_MEMORY, waitUntil } from "./support/harness";
 import { removeTree } from "./support/remove-tree";
 
 /**
@@ -84,6 +84,7 @@ const options = (): StartServerOptions => ({
   checkSetupOnStart: false,
   userHome: home,
   realtimeFlushMs: 10,
+  availableMemory: async () => TEST_AVAILABLE_MEMORY,
 });
 
 function current(): RunningServer {

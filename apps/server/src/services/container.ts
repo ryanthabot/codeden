@@ -145,6 +145,8 @@ export interface ServicesOptions {
   autoRetry?: Pick<AutoRetryDeps, "delaysMs" | "usageMarginMs">;
   /** How many sessions may open at once per runner (#5); the machine's size by default. */
   parallelStarts?: number;
+  /** Free memory for the shared turn limit (tests pin it; default: the OS's available memory). */
+  availableMemory?: () => Promise<number>;
   log?: (message: string) => void;
 }
 
@@ -245,7 +247,7 @@ export function createServices(opts: ServicesOptions): AppServices {
   // to the next turn.
   const turnSlots = new TurnSlots({
     limit: () => resolveTurnLimit(opts.settings.get().sessions.maxConcurrentTurns),
-    availableMemory,
+    availableMemory: opts.availableMemory ?? availableMemory,
     reserveBytes: () => opts.settings.get().sessions.memoryReserveGb * 1024 ** 3,
   });
   const utility =

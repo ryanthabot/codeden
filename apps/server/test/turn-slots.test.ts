@@ -50,6 +50,33 @@ describe("shared turn limit", () => {
     if (!admission.granted) expect(admission.wait.reason).toMatch(/memory/i);
   });
 
+  it("needs room for one turn's memory estimate above the reserve", async () => {
+    const { MEMORY_PER_TURN_BYTES, TurnSlots } = await import(
+      "../src/services/sessions/turn-slots"
+    );
+    const reserve = 2 * GiB;
+    const slots = (available: number) =>
+      new TurnSlots({
+        limit: () => 4,
+        availableMemory: async () => available,
+        reserveBytes: () => reserve,
+      });
+
+    // Just below the boundary: above the reserve alone, but not enough for a turn's estimate.
+    const tight = await slots(reserve + MEMORY_PER_TURN_BYTES - 1).admit(session("a", "project-1"));
+    expect(tight.granted).toBe(false);
+    if (!tight.granted) {
+      expect(tight.wait.reason).toMatch(/memory/i);
+      expect(tight.wait.reason).toMatch(/4\.0 GB/);
+    }
+
+    // At the boundary and just above it: the reserve plus the estimate is free, so it starts.
+    const exact = await slots(reserve + MEMORY_PER_TURN_BYTES).admit(session("b", "project-1"));
+    expect(exact.granted).toBe(true);
+    const roomy = await slots(reserve + MEMORY_PER_TURN_BYTES + 1).admit(session("c", "project-1"));
+    expect(roomy.granted).toBe(true);
+  });
+
   it("keeps the orchestrator and project managers outside the limit", async () => {
     const { TurnSlots } = await import("../src/services/sessions/turn-slots");
     const slots = new TurnSlots({

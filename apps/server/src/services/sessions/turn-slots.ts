@@ -4,7 +4,7 @@ import { ServiceError } from "../errors";
 
 const GIB = 1024 ** 3;
 
-/** Memory one turn is assumed to need when sizing the automatic limit. */
+/** Memory one turn is assumed to need when sizing the automatic limit and admitting a turn. */
 export const MEMORY_PER_TURN_BYTES = 4 * GIB;
 /** The automatic limit never goes above this: more turns than this help no ordinary PC. */
 export const MAX_AUTOMATIC_TURNS = 8;
@@ -57,7 +57,7 @@ export interface TurnSlotsDeps {
   limit: () => number;
   /** Free memory the OS reports (`availableMemory` in `system-usage.ts`). */
   availableMemory: () => Promise<number>;
-  /** No turn starts below this much free memory, in bytes (0: no check). */
+  /** Free memory kept for the machine itself, in bytes, on top of a turn's estimate (0: none). */
   reserveBytes: () => number;
   now?: () => number;
 }
@@ -66,9 +66,9 @@ type Participant = Pick<Session, "id" | "projectId" | "role">;
 
 /**
  * The turns running at once across every project (issue #4): one shared pool, not one per
- * project, and no turn starts while free memory is below the reserve. The orchestrator and the
- * project managers stay outside it, so the factory's own coordination never waits behind agent
- * turns.
+ * project, and no turn starts unless free memory leaves room for its estimate above the
+ * reserve. The orchestrator and the project managers stay outside it, so the factory's own
+ * coordination never waits behind agent turns.
  *
  * A holder keeps its slot until its turn settles (`SessionLifecycle` releases it), so an idle
  * agent session holds none. Admission never waits: a refused turn stays queued in its session
@@ -92,8 +92,8 @@ export class TurnSlots {
 
   /**
    * Ask for a turn slot. Granted (with a release) when there is room in the limit, free memory
-   * is above the reserve, and the project keeps to its share while another project waits;
-   * otherwise refused with the reason and place in line, nothing held.
+   * leaves room for a turn above the reserve, and the project keeps to its share while another
+   * project waits; otherwise refused with the reason and place in line, nothing held.
    */
   async admit(session: Participant): Promise<TurnAdmission> {
     if (this.exempt(session)) return { granted: true, release: () => {} };
@@ -102,10 +102,12 @@ export class TurnSlots {
     const available = await this.deps.availableMemory();
     const limit = Math.max(1, this.deps.limit());
     const reserve = Math.max(0, this.deps.reserveBytes());
-    if (available < reserve) {
+    // The reserve keeps the machine itself out of swapping; a new turn needs its own estimate
+    // on top of it (issue #63), not just the reserve.
+    if (available - reserve < MEMORY_PER_TURN_BYTES) {
       return this.refuse(
         session,
-        `Waiting for memory (${size(available)} free, ${size(reserve)} kept in reserve)`,
+        `Waiting for memory (${size(available)} free, ${size(reserve)} kept in reserve, a turn needs ${size(MEMORY_PER_TURN_BYTES)})`,
       );
     }
     if (this.held.size >= limit) {

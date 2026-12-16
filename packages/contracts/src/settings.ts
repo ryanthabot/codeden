@@ -356,9 +356,9 @@ export const Settings = z.object({
        */
       maxConcurrentTurns: z.union([z.literal("auto"), z.int().min(1).max(64)]).default("auto"),
       /**
-       * No turn starts while free memory is below this reserve, in GiB: wait for memory
-       * instead of pushing the machine into swapping. Turns already running are never
-       * stopped. 0 turns the check off.
+       * Free memory kept for the machine itself, in GiB, on top of what a new turn is
+       * estimated to need: a turn waits for memory rather than pushing the machine into
+       * swapping. Turns already running are never stopped. 0 keeps no reserve.
        */
       memoryReserveGb: z.number().min(0).max(1024).default(2),
     })
