@@ -6,8 +6,13 @@ import { factorySteps } from "./support/factory-steps";
 /**
  * Held work (§10.1): an issue with the hold label is parked, so its failed item waits like its
  * queued work does. The loop never puts it back by itself (no verification, no agent turn) and it
- * never counts as a drain's work in flight (#200).
+ * never counts as a drain's work in flight (#200). A hold or release reason is agent text, so a
+ * secret in it never reaches the loop's records, the item's note or the issue comment (#219).
  */
+
+/** A GitHub token, one of the formats the redactor knows. */
+const SECRET = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+const BEARER = "abc123def456";
 
 let env: FactoryEnv;
 afterEach(() => env?.close());
@@ -72,5 +77,54 @@ describe("a held issue's failed item (#200)", () => {
     const { id } = await failedItem();
     await tick();
     expect(item(id).stage).toBe("verifying");
+  });
+});
+
+describe("a hold or release reason (#219)", () => {
+  it("is redacted where it is recorded, noted and posted", async () => {
+    env = createFactoryEnv();
+    await enable();
+    const issue = env.gh.openIssue({
+      projectId: env.project.id,
+      title: "Held work",
+      author: "codeden",
+    });
+    const created = backlogItem("Held work", issue.number);
+    const posted = () => env.gh.comments.map((c) => c.body).join("\n");
+
+    await env.factory.hold(
+      env.project.id,
+      { issueNumber: issue.number, reason: `waiting on the deploy: GITHUB_TOKEN=${SECRET}` },
+      "pm",
+    );
+    const recorded = JSON.stringify(env.factory.data.loop(env.project.id)?.holds);
+    expect(recorded).toContain("[redacted]");
+    expect(recorded).not.toContain(SECRET);
+    expect(posted()).toContain("waiting on the deploy");
+    expect(posted()).not.toContain(SECRET);
+
+    await env.factory.release(
+      env.project.id,
+      {
+        issueNumber: issue.number,
+        reason: `prerequisite merged; the log had Authorization: Bearer ${BEARER}`,
+      },
+      "pm",
+    );
+    expect(item(created.id).note).toContain("[redacted]");
+    expect(item(created.id).note).not.toContain(BEARER);
+    expect(posted()).toContain("prerequisite merged");
+    expect(posted()).not.toContain(BEARER);
+
+    // An ordinary reason is kept as it is.
+    await env.factory.hold(
+      env.project.id,
+      { issueNumber: issue.number, reason: "waiting on #412" },
+      "pm",
+    );
+    expect(JSON.stringify(env.factory.data.loop(env.project.id)?.holds)).toContain(
+      "waiting on #412",
+    );
+    expect(posted()).toContain("waiting on #412");
   });
 });

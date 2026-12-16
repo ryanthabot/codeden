@@ -14,6 +14,7 @@ import {
 import { conflict, errorMessage, notFound } from "../errors";
 import type { FactoryContext } from "./context";
 import { recoverable } from "./infra-failures";
+import { redactDetail } from "./redact";
 import { ACTIVE_STAGES, WAITING_STAGES } from "./store";
 
 /**
@@ -110,22 +111,25 @@ export async function holdIssue(
     throw conflict(`Issue #${issue.number} is closed: there is nothing to hold`, "issue_closed");
   }
   await ctx.github.labelIssue(projectId, issue.number, [FACTORY_HOLD_LABEL]);
+  // The reason is agent text that reaches the loop's record and the public issue, so it is
+  // redacted once, here, before either (as every other factory text path is).
+  const reason = req.reason ? redactDetail(req.reason) : undefined;
   const record: FactoryHold = {
     issueNumber: issue.number,
-    reason: req.reason ?? null,
+    reason: reason ?? null,
     by,
     at: ctx.now().toISOString(),
   };
   const loop = ctx.store.loopOrNew(projectId, ctx.now());
   const others = loop.holds.filter((h) => h.issueNumber !== issue.number);
   ctx.store.saveLoop({ ...loop, holds: [...others, record] });
-  if (req.reason) {
+  if (reason) {
     await comment(
       ctx,
       projectId,
       issue.number,
       `held out of the factory loop by ${byWhom(by)}`,
-      req.reason,
+      reason,
     );
   }
   const item = itemOf(ctx, projectId, issue.number);
@@ -166,14 +170,16 @@ export async function releaseIssue(
     });
   }
   const parked = item && WAITING_STAGES.includes(item.stage) ? item : null;
-  const released = parked && req.reason ? noteRelease(ctx, parked, by, req.reason) : item;
-  if (req.reason) {
+  // Redacted once, before the item's note and the issue comment (see holdIssue).
+  const reason = req.reason ? redactDetail(req.reason) : undefined;
+  const released = parked && reason ? noteRelease(ctx, parked, by, reason) : item;
+  if (reason) {
     await comment(
       ctx,
       projectId,
       issue.number,
       `released back into the factory loop by ${byWhom(by)}`,
-      req.reason,
+      reason,
     );
   }
   return {
