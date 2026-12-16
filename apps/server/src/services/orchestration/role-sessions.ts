@@ -17,7 +17,12 @@ import type { RunnerPort } from "../runner-port";
 import { assertProjectActive } from "../sessions/archived-project";
 import type { SessionRepo, StoredStartMeta } from "../sessions/repo";
 import type { SessionService } from "../sessions/session-service";
-import { limitReset, type RoleFallback, type RoleFallbackCause } from "./role-fallback";
+import {
+  FAILED_START_RETRY_MS,
+  limitReset,
+  type RoleFallback,
+  type RoleFallbackCause,
+} from "./role-fallback";
 import { freshRefusal, isOpenRequest } from "./role-fresh";
 import { allRoleSessionIds, findRoleSession, roleSessionRefs } from "./role-queries";
 
@@ -295,9 +300,7 @@ export class RoleSessions {
           given.why === "limit" ||
           given.why === "failed")
       ) {
-        this.deps.repo.update(existing.id, (s) => ({ ...s, archivedAt: null }));
-        this.deps.sessions.restoreQueued(queued);
-        this.retired.delete(key);
+        this.restore(existing, queued, key);
       }
       throw error;
     }
@@ -324,9 +327,25 @@ export class RoleSessions {
   private restore(existing: Session | undefined, queued: QueuedMessage[], key: string): void {
     if (existing) {
       this.deps.repo.update(existing.id, (s) => (s.archivedAt ? { ...s, archivedAt: null } : s));
+      // The way home was due but didn't get there (it could not start again, or the change was
+      // abandoned): push its probe out, so the next use doesn't try it again at once.
+      this.pushProbe(existing.id);
     }
     this.deps.sessions.restoreQueued(queued);
     this.retired.delete(key);
+  }
+
+  /** Move a due fallback's return time out by one probe, keeping its home and limits. */
+  private pushProbe(sessionId: string): void {
+    const now = this.deps.now?.() ?? Date.now();
+    this.deps.repo.setStartMeta(sessionId, (meta) => {
+      const fallback = meta?.fallback;
+      if (!meta || !fallback?.until || Date.parse(fallback.until) > now) return meta ?? EMPTY_META;
+      return {
+        ...meta,
+        fallback: { ...fallback, until: new Date(now + FAILED_START_RETRY_MS).toISOString() },
+      };
+    });
   }
 
   /**
