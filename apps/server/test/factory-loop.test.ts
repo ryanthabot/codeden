@@ -339,6 +339,50 @@ describe("factory loop state machine (§10.1)", () => {
     });
   });
 
+  /** Start a builder, hold its start, press stop, then let it finish: what Stop now left. */
+  async function stopDuringBuilderStart(
+    stop: () => Promise<{ stoppedSessions: string[] }>,
+  ): Promise<void> {
+    env = createFactoryEnv();
+    enable();
+    const it1 = backlogItem();
+    const original = env.sessions.start.bind(env.sessions);
+    let reachedStart!: () => void;
+    const atStart = new Promise<void>((resolve) => (reachedStart = resolve));
+    let letStart!: () => void;
+    const gate = new Promise<void>((resolve) => (letStart = resolve));
+    env.sessions.start = async (req) => {
+      if (req.workKey === it1.workKey) {
+        reachedStart();
+        await gate;
+      }
+      return original(req);
+    };
+
+    const ticking = tick();
+    await atStart;
+    // Stop now comes in while the builder's start is still in flight.
+    const stopping = stop();
+    letStart();
+    await ticking;
+    const res = await stopping;
+
+    const builders = env.repo.list({ projectId: env.project.id, role: "agent" });
+    expect(builders).toHaveLength(1);
+    expect(builders[0]?.status).toBe("stopped");
+    expect(res.stoppedSessions).toEqual([builders[0]?.id]);
+    expect(env.factory.data.loopOrNew(env.project.id).state).toBe("stopped");
+    expect(item(it1.id)).toMatchObject({ stage: "backlog", builderSessionId: null });
+  }
+
+  it("Stop now waits for a tick in flight and stops the session it started", async () => {
+    await stopDuringBuilderStart(() => env.factory.setKillSwitch(env.project.id, true));
+  });
+
+  it("the global Stop now is a barrier too", async () => {
+    await stopDuringBuilderStart(() => env.factory.setGlobalKillSwitch(true));
+  });
+
   it("opens a revert PR and pauses when main CI fails after a merge", async () => {
     env = createFactoryEnv();
     // Not an exact revert (someone pushed to it), so it gets the normal review

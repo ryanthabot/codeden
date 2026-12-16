@@ -451,7 +451,12 @@ export class FactoryService {
     if (on && opts.mode === "drain") return this.drain(projectId, opts.drainLimitMin);
     this.writeKillSwitch(projectId, on);
     if (on)
-      return { on, stoppedSessions: await this.halt(projectId), draining: false, inFlight: 0 };
+      return {
+        on,
+        stoppedSessions: await this.haltAfterTicks(projectId),
+        draining: false,
+        inFlight: 0,
+      };
     const drained = this.deps.inbox.find(drainInboxId(projectId));
     if (drained?.status === "open") this.deps.inbox.close(drained, "resolved", { note: "resumed" });
     await this.serialize(projectId, "resume after kill", () => this.resumeAfterKill(projectId));
@@ -480,7 +485,7 @@ export class FactoryService {
     for (const p of this.deps.projects.list()) {
       if (on) {
         if (this.data.loop(p.id)?.drain) this.writeKillSwitch(p.id, true);
-        stoppedSessions.push(...(await this.halt(p.id)));
+        stoppedSessions.push(...(await this.haltAfterTicks(p.id)));
       } else if (!p.killSwitch && this.data.loop(p.id)) this.resumeAfterKill(p.id);
     }
     return { on, stoppedSessions, draining: false, inFlight: 0 };
@@ -903,6 +908,16 @@ export class FactoryService {
 
   private halt(projectId: string): Promise<string[]> {
     return haltProject(this.ctx, projectId);
+  }
+
+  /**
+   * Stop now, after the ticks and other changes already queued for the project: a tick in flight
+   * read the kill switch when it started, so it may still start sessions; running the halt behind
+   * it stops them too, and its own save can't overwrite the stopped loop record with what the
+   * tick derived. The switch is written before this, so a tick queued after it stops at once.
+   */
+  private haltAfterTicks(projectId: string): Promise<string[]> {
+    return this.serialize(projectId, "stop now", () => this.halt(projectId));
   }
 
   /**
