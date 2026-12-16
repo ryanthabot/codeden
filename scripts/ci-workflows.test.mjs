@@ -3,7 +3,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { ciSources, curlPipes, pipedCurls, runsPackedCli, workflowCommands } from "./ci-workflows.mjs";
+import {
+  ciSources,
+  curlPipes,
+  pipedCurls,
+  runsPackedCli,
+  workflowCommands,
+} from "./ci-workflows.mjs";
 
 const WORKFLOWS = fileURLToPath(new URL("../.github/workflows/", import.meta.url));
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
