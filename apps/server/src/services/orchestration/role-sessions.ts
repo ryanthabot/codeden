@@ -315,14 +315,23 @@ export class RoleSessions {
 
   /**
    * Undo a retirement an abandoned change no longer wants: the old session is the role's again
-   * and its queued messages go back. It was stopped; the next message resumes it.
+   * and its queued messages go back. It was stopped for the retirement, so with queued work it
+   * is made ready and delivered at once (nothing else would start it again); with none it stays
+   * stopped until its next message or wake.
    */
   private restore(existing: Session | undefined, queued: QueuedMessage[], key: string): void {
     if (existing) {
-      this.deps.repo.update(existing.id, (s) => (s.archivedAt ? { ...s, archivedAt: null } : s));
+      this.deps.repo.update(existing.id, (s) => {
+        const resume = queued.length > 0 && s.status === "stopped";
+        if (!s.archivedAt && !resume) return s;
+        return { ...s, archivedAt: null, ...(resume ? { status: "idle" as const } : {}) };
+      });
     }
     this.deps.sessions.restoreQueued(queued);
     this.retired.delete(key);
+    if (existing && queued.length > 0) {
+      void this.deps.sessions.flushOutbox(existing.id).catch(() => undefined);
+    }
   }
 
   /**
