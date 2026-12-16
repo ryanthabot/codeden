@@ -254,7 +254,7 @@ const SCRIPTS = {
   },
   // The shared SQLite database was busy (another server was writing): OpenCode's two messages.
   async statement() {
-    throw Object.assign(new Error("Failed to execute statement"), { opencode: { type: "UnknownError", message: "Failed to execute statement" } });
+    throw Object.assign(new Error("Failed to execute statement: database is locked"), { opencode: { type: "UnknownError", message: "Failed to execute statement: database is locked" } });
   },
   async storage() {
     throw Object.assign(new Error("Storage is in use by another process"), { opencode: { type: "UnknownError", message: "Storage is in use by another process" } });

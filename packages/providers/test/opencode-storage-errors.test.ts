@@ -92,7 +92,7 @@ afterEach(async () => {
 
 describe("OpenCode storage errors", () => {
   it.each([
-    ["statement", "Failed to execute statement"],
+    ["statement", "Failed to execute statement: database is locked"],
     ["storage", "Storage is in use by another process"],
   ])("reports %s as a temporary failure, so the session is continued", async (keyword, message) => {
     const { reader } = await open();

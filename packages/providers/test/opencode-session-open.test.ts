@@ -40,7 +40,7 @@ function stubClient(fail: (attempt: number) => Error | undefined) {
   return { client: client as unknown as OpenCodeClient, calls };
 }
 
-const busy = (message = "Failed to execute statement") =>
+const busy = (message = "Failed to execute statement: database is locked") =>
   new OpenCodeHttpError(500, `POST /api/session: ${message}`, { _tag: "UnknownError", message });
 
 function options(client: OpenCodeClient) {

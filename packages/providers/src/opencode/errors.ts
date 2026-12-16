@@ -12,7 +12,19 @@ const TRANSIENT =
  * fine: the same statement works once the other writer is done, so the turn is retried.
  */
 const STORAGE_BUSY =
-  /failed to execute statement|storage is in use by another process|database (?:is )?locked|sqlite_(?:busy|locked)/i;
+  /storage is in use by another process|database (?:is )?locked|sqlite_(?:busy|locked)/i;
+/**
+ * OpenCode wraps every SQL failure in "Failed to execute statement", including permanent ones
+ * (a constraint violation, a missing table), so that text alone is not a reason to retry: the
+ * statement only failed because of the database's state when it also says why (issue #72).
+ */
+const STATEMENT_FAILED = /failed to execute statement/i;
+const STORAGE_BUSY_DETAIL = /\b(?:busy|locked|full)\b|in use/i;
+
+/** Whether the text describes a database that was busy, locked or full (issues #10, #72). */
+function storageBusyText(text: string): boolean {
+  return STORAGE_BUSY.test(text) || (STATEMENT_FAILED.test(text) && STORAGE_BUSY_DETAIL.test(text));
+}
 
 /**
  * Whether OpenCode's shared SQLite database refused a statement because another server was
@@ -31,7 +43,7 @@ export function isStorageBusy(error: unknown): boolean {
           typeof (body as { message?: unknown }).message === "string"
         ? (body as { message: string }).message
         : "";
-  return STORAGE_BUSY.test(`${error.message} ${detail}`);
+  return storageBusyText(`${error.message} ${detail}`);
 }
 
 /** OpenCode's error type when it has no usable model for the session. */
@@ -60,7 +72,7 @@ export function classifyOpenCodeError(
   }
   if (CONTEXT.test(text)) return { kind: "context_full" };
   // Temporary trouble in the shared database, not the session (issue #10).
-  if (STORAGE_BUSY.test(text)) return { kind: "transient" };
+  if (storageBusyText(text)) return { kind: "transient" };
   const retryAt =
     typeof error.retryAfterMs === "number" && error.retryAfterMs > 0
       ? new Date(now + error.retryAfterMs).toISOString()
