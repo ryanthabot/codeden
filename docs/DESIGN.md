@@ -803,7 +803,7 @@ Both sides sit behind provider interfaces, so engines can be swapped:
 
 ### 12.1 Terminal
 
-node-pty sessions owned by the runner, so they survive server restarts, with bounded scrollback history. The UI uses xterm.js. Each session has a terminal in its worktree, and you can open more.
+node-pty sessions owned by the runner, so they survive server restarts, with bounded scrollback history. The UI uses xterm.js. Each session has a terminal in its worktree, and you can open more. A terminal's conpty resources (its host process, conout worker and handles) are released as soon as it is gone: when its shell exits, when it is closed, and when its session stops (the session's own terminals; the home terminal and other sessions' terminals stay).
 
 ### 12.2 Browser
 

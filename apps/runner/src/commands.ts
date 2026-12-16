@@ -243,6 +243,9 @@ export async function executeCommand(core: RunnerCore, command: RunnerCommand): 
       return {};
     case "session.stop": {
       core.checks.cancel(command.sessionId);
+      // The session's own terminals go with it: their shells would otherwise hold a
+      // conpty (and its console resources) for the runner's whole life.
+      await terminals.closeSession(command.sessionId);
       const ctx = { home: core.home, supervisor: core.supervisor, cwds: () => host.cwds() };
       await stopWithLeftovers({ ...ctx, log: core.log }, command.sessionId, async () => {
         await host.stop(command.sessionId);

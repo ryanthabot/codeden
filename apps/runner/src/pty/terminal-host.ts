@@ -1,6 +1,7 @@
 import { accessSync, chmodSync, constants, existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
   RunnerCommandOf,
   RunnerCommandResult,
@@ -13,8 +14,9 @@ import { CommandError } from "../errors";
 import { cwdMissing } from "../git/exec";
 import { childEnv } from "../process/env";
 import type { ProcessSupervisor } from "../process/supervisor";
-import { killTree } from "../process/tree";
+import { killProcess, killTree } from "../process/tree";
 import { isInside } from "../util/paths";
+import { consoleHosts } from "./console-hosts";
 import { Scrollback } from "./scrollback";
 
 type PtyModule = typeof NodePty;
@@ -68,12 +70,49 @@ export { defaultShell };
 
 interface Terminal {
   pty: NodePty.IPty;
+  pid: number;
+  /** The session this terminal was opened for, when the server named one. */
+  sessionId?: string;
+  /** The ConPTY host process started with this pty (Windows), once claimed. */
+  hostPid?: number;
+  /** Resolves with the host's pid, or undefined when the pty has none (winpty, timeout). */
+  hostClaim?: Promise<number | undefined>;
+  /** Its native resources were freed (it has exited, or was closed). */
+  released?: boolean;
   cwd: string;
   cols: number;
   rows: number;
   scrollback: Scrollback;
   exited: boolean;
   exitCode: number | null;
+}
+
+/** What node-pty's Windows terminal keeps its conout worker on (a pinned dependency). */
+interface PtyInternals {
+  _agent?: { _conoutSocketWorker?: { dispose: () => void } };
+}
+
+interface HostClaim {
+  at: number;
+  resolve: (pid: number | undefined) => void;
+}
+
+/** A conhost's start time may be a clock tick off the spawn time taken in Node. */
+const HOST_CLOCK_SLACK_MS = 1_000;
+/** How long a pty waits for its console host to show up before giving up (winpty has none). */
+const HOST_WAIT_MS = 3_000;
+
+/** A pty that could not start: the Windows quota exhaustion gets a message that names it. */
+function spawnError(error: unknown): CommandError {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/0x800700e8|2147942632|ERROR_NOT_ENOUGH_QUOTA|not enough quota/i.test(message)) {
+    return new CommandError(
+      "pty_quota",
+      "Windows is out of console resources (ERROR_NOT_ENOUGH_QUOTA). Close terminals or restart CodeDen to release them. " +
+        message,
+    );
+  }
+  return new CommandError("pty_failed", `The terminal could not start: ${message}`);
 }
 
 export interface TerminalHostOptions {
@@ -88,9 +127,18 @@ export interface TerminalHostOptions {
  * node-pty terminals owned by the runner (§12.1), so they survive server restarts. Output
  * goes out on the ephemeral stream and into a bounded scrollback replayed on attach;
  * exits are journaled. ConPTY on Windows, forkpty elsewhere.
+ *
+ * A terminal's conpty resources are freed as soon as it is gone: when its shell exits, when
+ * it is closed, or when its session stops. They are what Windows runs out of (desktop heap,
+ * ERROR_NOT_ENOUGH_QUOTA) after long factory load if terminals are kept around.
  */
 export class TerminalHost {
   private readonly terminals = new Map<string, Terminal>();
+  /** Host pids given to a terminal, so one is never claimed twice. */
+  private readonly assignedHosts = new Set<number>();
+  /** Terminals waiting to be paired with the console host their spawn created. */
+  private readonly hostClaims: HostClaim[] = [];
+  private claiming = false;
 
   constructor(private readonly opts: TerminalHostOptions) {}
 
@@ -109,15 +157,23 @@ export class TerminalHost {
       throw new CommandError("pty_exists", `Terminal ${cmd.ptyId} already exists`);
     }
     if (!existsSync(cmd.cwd)) throw cwdMissing(cmd.cwd);
-    const pty = ptyModule.spawn(cmd.shell ?? defaultShell(), cmd.args ?? [], {
-      name: "xterm-256color",
-      cols: cmd.cols,
-      rows: cmd.rows,
-      cwd: cmd.cwd,
-      env: childEnv({ TERM: "xterm-256color", COLORTERM: "truecolor", ...cmd.env }),
-    });
+    const at = Date.now();
+    let pty: NodePty.IPty;
+    try {
+      pty = ptyModule.spawn(cmd.shell ?? defaultShell(), cmd.args ?? [], {
+        name: "xterm-256color",
+        cols: cmd.cols,
+        rows: cmd.rows,
+        cwd: cmd.cwd,
+        env: childEnv({ TERM: "xterm-256color", COLORTERM: "truecolor", ...cmd.env }),
+      });
+    } catch (error) {
+      throw spawnError(error);
+    }
     const term: Terminal = {
       pty,
+      pid: pty.pid,
+      sessionId: cmd.sessionId,
       cwd: resolve(cmd.cwd),
       cols: cmd.cols,
       rows: cmd.rows,
@@ -136,10 +192,23 @@ export class TerminalHost {
       term.exitCode = exitCode;
       this.opts.supervisor.release(pty.pid);
       // Closed terminals were killed on purpose; only report exits of live ones.
-      if (this.terminals.get(cmd.ptyId) === term) {
-        this.opts.emit({ kind: "pty.exited", ptyId: cmd.ptyId, exitCode });
-      }
+      if (this.terminals.get(cmd.ptyId) !== term) return;
+      this.opts.emit({ kind: "pty.exited", ptyId: cmd.ptyId, exitCode });
+      this.terminals.delete(cmd.ptyId);
+      this.release(term);
     });
+    if (process.platform === "win32") {
+      term.hostClaim = this.claimHost(at);
+      void term.hostClaim.then((pid) => {
+        if (pid === undefined) return;
+        term.hostPid = pid;
+        // It was freed before the claim finished.
+        if (term.released) {
+          killProcess(pid);
+          this.assignedHosts.delete(pid);
+        }
+      });
+    }
     return { pid: pty.pid };
   }
 
@@ -159,7 +228,7 @@ export class TerminalHost {
   attach(ptyId: string): RunnerCommandResult<"pty.attach"> {
     const term = this.get(ptyId);
     return {
-      pid: term.pty.pid,
+      pid: term.pid,
       cols: term.cols,
       rows: term.rows,
       scrollback: term.scrollback.toString(),
@@ -168,17 +237,33 @@ export class TerminalHost {
     };
   }
 
-  /** Kill the terminal's whole process tree and forget it. */
+  /** Kill the terminal's whole process tree, free its conpty, and forget it. */
   async close(ptyId: string): Promise<void> {
     const term = this.get(ptyId);
     this.terminals.delete(ptyId);
-    if (!term.exited) await killTree(term.pty.pid, 500);
-    this.opts.supervisor.release(term.pty.pid);
+    this.opts.supervisor.release(term.pid);
+    if (term.exited) {
+      this.release(term);
+      return;
+    }
+    // Kill the pty before its shell: node-pty closes the pseudoconsole while it still owns
+    // it, which is what ends ConPTY's host. Killing the shell first drops that handle and
+    // the host stays for the life of the runner.
     try {
-      term.pty.kill(); // releases ConPTY handles even after the shell exited
+      term.pty.kill();
     } catch {
       // already gone
     }
+    await killTree(term.pid, 500);
+    if (process.platform === "win32") this.release(term);
+  }
+
+  /** Close the terminals opened for a session (its own, not other sessions' or the home one). */
+  async closeSession(sessionId: string): Promise<void> {
+    const ids = [...this.terminals]
+      .filter(([, term]) => term.sessionId === sessionId)
+      .map(([id]) => id);
+    await Promise.all(ids.map((id) => this.close(id).catch(() => undefined)));
   }
 
   /** Close terminals whose cwd is inside `dir` (before removing a worktree). */
@@ -194,6 +279,79 @@ export class TerminalHost {
 
   async closeAll(): Promise<void> {
     await Promise.all(this.ids().map((id) => this.close(id).catch(() => undefined)));
+  }
+
+  /**
+   * Free an exited terminal's native resources. node-pty drops its pty handle when the shell
+   * exits, so kill() can no longer close the pseudoconsole: it would fork a console-list
+   * helper against the dead pid instead (the helper spawn that fails with 0x800700E8 when
+   * Windows is out of quota). The conout worker is disposed directly, ending its thread and
+   * sockets, and the host process, a child of the runner, is ended by pid.
+   */
+  private release(term: Terminal): void {
+    if (term.released) return;
+    term.released = true;
+    // Elsewhere node-pty closes its own fd when the shell exits, and kill() there
+    // would signal whatever the shell left running.
+    if (process.platform !== "win32") return;
+    if (term.hostPid !== undefined) {
+      killProcess(term.hostPid);
+      this.assignedHosts.delete(term.hostPid);
+    }
+    const worker = (term.pty as unknown as PtyInternals)._agent?._conoutSocketWorker;
+    if (worker) {
+      worker.dispose();
+      return;
+    }
+    try {
+      term.pty.kill();
+    } catch {
+      // already gone
+    }
+  }
+
+  /**
+   * The console host the pty started at `at` created, claimed in spawn order: each pty starts
+   * exactly one host, synchronously, so pairing the oldest unclaimed host with the oldest
+   * waiting pty is exact. A pty without one (winpty, or a host that never appeared) resolves
+   * undefined after HOST_WAIT_MS.
+   */
+  private claimHost(at: number): Promise<number | undefined> {
+    const claim = new Promise<number | undefined>((resolveClaim) => {
+      this.hostClaims.push({ at, resolve: resolveClaim });
+    });
+    if (!this.claiming) void this.claimHosts();
+    return claim;
+  }
+
+  private async claimHosts(): Promise<void> {
+    this.claiming = true;
+    try {
+      while (this.hostClaims.length > 0) {
+        const first = this.hostClaims[0] as HostClaim;
+        const nextAt = this.hostClaims[1]?.at ?? Number.POSITIVE_INFINITY;
+        const hosts = await consoleHosts().catch(() => []);
+        const fresh = hosts.filter(
+          (host) =>
+            !this.assignedHosts.has(host.pid) &&
+            host.startedAt >= first.at - HOST_CLOCK_SLACK_MS &&
+            host.startedAt < nextAt,
+        );
+        if (fresh.length === 0) {
+          if (Date.now() - first.at >= HOST_WAIT_MS) this.hostClaims.shift()?.resolve(undefined);
+          else await delay(100);
+          continue;
+        }
+        for (const host of fresh) {
+          const claim = this.hostClaims.shift();
+          if (!claim) break;
+          this.assignedHosts.add(host.pid);
+          claim.resolve(host.pid);
+        }
+      }
+    } finally {
+      this.claiming = false;
+    }
   }
 
   private get(ptyId: string): Terminal {
