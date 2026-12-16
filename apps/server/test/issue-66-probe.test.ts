@@ -107,6 +107,14 @@ describe("a failed turn at a usage limit", () => {
   };
 
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /** Poll until the condition holds, with a deadline generous for a loaded machine. */
+  const until = async (check: () => boolean) => {
+    const deadline = Date.now() + 10_000;
+    while (!check()) {
+      if (Date.now() > deadline) throw new Error("timed out");
+      await wait(10);
+    }
+  };
 
   it("continues it once when the switch and the automatic retry are due at once", async () => {
     let release: () => void = () => {};
@@ -117,11 +125,17 @@ describe("a failed turn at a usage limit", () => {
     // The limit reset is already past: the automatic retry is due at once, while the switch
     // still awaits its model update.
     e.fail(new Date(Date.now() - 60_000).toISOString());
-    // Let the automatic retry's timer fire first.
-    await wait(20);
+    // The retry decides in a microtask after the failure. Let it run, then wait for what it
+    // did before releasing the switch, so a loaded machine cannot let the switch win the
+    // race: with the switch holding the turn the retry has sent nothing and has no timer;
+    // without the hold it is due at once, and the wait lasts until it has actually sent.
+    await Promise.resolve();
+    await until(() => e.sent.length > 0 || e.retry.pending().length === 0);
     release();
     await e.switcher.idle();
-    await wait(20);
+    // A retry the switch let go must finish before counting too (its send lands before its
+    // timer is cleared).
+    await until(() => e.retry.pending().length === 0);
     e.retry.stop();
     expect(e.sent.length + e.queued.length).toBe(1);
   });
@@ -130,7 +144,8 @@ describe("a failed turn at a usage limit", () => {
     const e = setup({ models: ["a"] });
     e.fail(new Date(Date.now() - 60_000).toISOString());
     await e.switcher.idle();
-    await wait(20);
+    // The switch releases the turn: wait for the retry to send instead of a fixed sleep.
+    await until(() => e.sent.length === 1);
     e.retry.stop();
     expect(e.queued).toEqual([]);
     expect(e.sent.length).toBe(1);
