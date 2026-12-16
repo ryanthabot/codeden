@@ -283,10 +283,14 @@ export class RoleSessions {
       throw error;
     }
     if (!alive()) {
-      // Abandoned while the new session started: nothing was sent to it, so it is retired
-      // again and the old one put back.
-      this.deps.repo.update(created.id, (s) => ({ ...s, archivedAt: new Date().toISOString() }));
-      this.restore(existing, queued, key);
+      // Abandoned while the new session started: nothing was sent to it, so it is stopped
+      // and archived again, and the old one put back. Anything queued on it meanwhile
+      // belongs to the role's conversation, which is the old session again.
+      const late = await this.retire(created, plan.why);
+      const back = existing
+        ? late.map((message) => ({ ...message, sessionId: existing.id }))
+        : late;
+      this.restore(existing, [...queued, ...back], key);
       return undefined;
     }
     this.deps.sessions.adoptQueued(created.id, [...(plan.first ? [plan.first] : []), ...queued]);
