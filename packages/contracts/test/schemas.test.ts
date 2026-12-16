@@ -58,7 +58,15 @@ describe("agent events", () => {
     expect(ErrorInfo.parse({ message: "boom" })).toEqual({ message: "boom" });
     expect(ErrorInfo.safeParse({ message: "x", kind: "flaky" }).success).toBe(false);
     expect(ErrorInfo.safeParse({ message: "x", retryAt: "tomorrow" }).success).toBe(false);
-    const kinds = ["transient", "usage_limit", "context_full", "auth", "setup", "fatal"] as const;
+    const kinds = [
+      "transient",
+      "usage_limit",
+      "provider_unavailable",
+      "context_full",
+      "auth",
+      "setup",
+      "fatal",
+    ] as const;
     for (const kind of kinds) roundTrip(ErrorInfo, { message: "x", kind });
   });
 

@@ -1,4 +1,10 @@
-import type { ProviderInfo, ProviderSwitchData, ReasoningEffort } from "@codeden/contracts";
+import type {
+  ProviderInfo,
+  ProviderSwitchData,
+  QueueSender,
+  ReasoningEffort,
+  UserInput,
+} from "@codeden/contracts";
 import { localDateTime } from "../automations/cron";
 import { findModel } from "../providers/model-choice";
 import { modelTrainingOf } from "../providers/model-data-policy";
@@ -27,6 +33,23 @@ export interface RoleFallback {
    * provider-wide limit).
    */
   limited: Record<string, string>;
+}
+
+/**
+ * A role's failed turn message waiting for every model's limit to reset (`RoleLimitSwitch`),
+ * kept with its session's start metadata: the timer lives in memory, but a restart reads this
+ * and tries the message again instead of dropping it.
+ */
+export interface LimitWait {
+  /** The message to send again; null: there was none to keep. */
+  first: { input: UserInput; from: QueueSender } | null;
+  /** When the earliest limit resets. */
+  at: string;
+  /**
+   * The fallback state the wait acts on: the limits it saw and home's reset time. Absent only
+   * in a wait kept by an earlier build; the session's saved fallback is used then.
+   */
+  fallback?: RoleFallback;
 }
 
 /** A provider and model a role can run on. `model` null: the provider's default model. */
@@ -208,9 +231,13 @@ export function switchText(
   switch (data.reason) {
     case "usage_limit":
       return `Switched from ${names.from} to ${names.to}: ${names.from} hit its usage limit${until}.`;
+    case "provider_unavailable":
+      return `Switched from ${names.from} to ${names.to}: ${names.from}'s endpoint is unavailable.`;
     case "limit_reset":
       return `Switched back from ${names.from} to ${names.to}: ${names.home ?? names.to}'s usage limit has reset.`;
     case "no_fallback":
+      if (data.cause === "provider_unavailable")
+        return `${names.from}'s endpoint is unavailable and no other model or provider is ready to take over, so nothing was switched. Send your message again once it is back, or choose another model in Settings → Providers.`;
       return `${names.from} hit its usage limit${until} and no other model or provider is ready to take over, so nothing was switched.${data.retryAt ? " Your message is queued and will be tried again once the limit resets." : ""} Sign in to another provider (Settings → Providers), or send your message again once the limit has reset.`;
     case "model_removed":
       return `${names.from} is no longer offered by its provider, so it was skipped.`;

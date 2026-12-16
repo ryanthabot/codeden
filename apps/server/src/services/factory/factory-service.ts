@@ -23,6 +23,7 @@ import {
   type FactoryReproductionReport,
   type FactoryRetryMode,
   type FactoryScorecard,
+  type FactorySetDueRequest,
   type FactorySetTypeRequest,
   type FactorySpecDecisionRequest,
   type FactorySpotCheckRequest,
@@ -613,6 +614,13 @@ export class FactoryService {
     by: decisions.DecidedBy,
   ): Promise<FactoryItem> {
     const item = await decisions.setType(this.ctx, projectId, req, by);
+    this.soon(projectId);
+    return item;
+  }
+
+  /** Set or clear the due date of a work item (owner-set on the control page). */
+  setDue(projectId: string, req: FactorySetDueRequest): FactoryItem {
+    const item = decisions.setDue(this.ctx, projectId, req);
     this.soon(projectId);
     return item;
   }

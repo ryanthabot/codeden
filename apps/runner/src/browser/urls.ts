@@ -1,10 +1,12 @@
 import { CommandError } from "../errors";
 
-const ALLOWED_SCHEMES = new Set(["http:", "https:", "file:", "data:", "about:"]);
+const ALLOWED_SCHEMES = new Set(["http:", "https:"]);
 
 /**
- * Validate and normalize a URL for navigation. A bare `host[:port][/path]` gets `http://`;
- * browser-internal schemes (`edge://`, `chrome://`, `devtools://`) and `javascript:` are refused.
+ * Validate and normalize a URL for navigation. A bare `host[:port][/path]` gets `http://`.
+ * Only http(s) is allowed: the browser runs as the user with no folder restriction, so
+ * `file:`, `data:` and `about:` are refused next to browser-internal schemes (`edge://`,
+ * `chrome://`, `devtools://`) and `javascript:`.
  */
 export function normalizeUrl(input: string): string {
   const raw = input.trim();

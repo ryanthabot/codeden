@@ -362,7 +362,7 @@ const inboxRoute = createRoute({
   }),
 });
 
-/** The control page: one view across projects (daily summary, proof and model scores). */
+/** The control page: one view across projects (daily summary, proof, model scores and income goal). */
 const controlRoute = createRoute({
   getParentRoute: () => shell,
   path: "/control",

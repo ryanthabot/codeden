@@ -38,6 +38,8 @@ export interface RiskContext extends PathContext {
   ownBranch?: string;
   /** The branch checked out in the worktree. Defaults to reading `cwd`'s git `HEAD`. */
   currentBranch?: () => string | undefined;
+  /** The branch it tracks (its upstream). Defaults to reading `cwd`'s git config. */
+  upstreamBranch?: () => string | undefined;
   /** The functions the command line being read has defined (`./blocks`); callers leave it out. */
   functions?: FunctionTable;
   /** What the commands being read get on their input (`./stdin-scripts`); callers leave it out. */

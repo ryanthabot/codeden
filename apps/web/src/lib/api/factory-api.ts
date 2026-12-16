@@ -13,6 +13,7 @@ import {
   type FactoryRetryOptions,
   FactoryScorecard,
   FactoryScreenshots,
+  type FactorySetDueRequest,
   type FactorySetTypeRequest,
   type FactorySpecDecisionRequest,
   type FactorySpotCheckRequestInit,
@@ -93,6 +94,8 @@ export interface FactoryApi {
   admit(projectId: string, req: FactoryAdmitRequest): Promise<FactoryItem>;
   /** Move an item that hasn't started to another pipeline. */
   setType(projectId: string, req: FactorySetTypeRequest): Promise<FactoryItem>;
+  /** Set or clear the due date of a work item. */
+  setDue(projectId: string, req: FactorySetDueRequest): Promise<FactoryItem>;
   /**
    * Run a stopped item again: with its PR open, a fresh review of that PR (`rereview`, the
    * default then); otherwise, or with `rebuild`, from the first step. 409 `no_open_pr` when a
@@ -185,6 +188,7 @@ export function httpFactoryApi(http: Fetcher): FactoryApi {
     digest: (id) => post(`${p(id)}/factory/digest`, {}, (v) => FactoryDigest.parse(v)),
     admit: (id, req) => post(`${p(id)}/factory/admit`, req, item),
     setType: (id, req) => post(`${p(id)}/factory/set-type`, req, item),
+    setDue: (id, req) => post(`${p(id)}/factory/set-due`, req, item),
     retry: (id, itemId, opts) =>
       post(`${p(id)}/factory/items/${enc(itemId)}/retry`, opts ?? {}, item),
     dismiss: (id, itemId, req = {}) =>

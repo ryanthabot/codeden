@@ -24,6 +24,9 @@ export function localDay(at: Date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
+/** Hours before due to warn (threshold stated in the UI). */
+export const DUE_SOON_HOURS = 24;
+
 /** Why the daily budget is used up, or null when there is budget left. */
 export function budgetExceeded(
   spend: { usd: number; tokens: number },
@@ -53,17 +56,24 @@ const QUEUE_TIER: Record<FactoryItemSource, number> = {
 };
 
 /**
- * The order free agents take queued work in (§10.1 Assign): repairs of the default branch
- * first, then the issues people filed, then the work the scout found; within each, by priority
- * (the scout's, a failed check's), then age. People's issues carry no priority, so ranking by
- * priority alone would put every scout finding ahead of every issue a person filed.
+ * The order free agents take queued work in (assignment): repairs of the default branch first,
+ * then issues people filed, then the scout's findings (by source tier). Within a tier, work with
+ * a due date is ahead of undated work; among dated work, the earliest due date is first (overdue
+ * first). Undated items fall back to score (higher first), then created time (older first).
+ * People-filed issues have no score, so score alone never outranks them.
  */
 export function queueOrder(
-  a: Pick<FactoryItem, "source" | "score" | "createdAt">,
-  b: Pick<FactoryItem, "source" | "score" | "createdAt">,
+  a: Pick<FactoryItem, "source" | "score" | "createdAt"> & { dueAt?: string | null },
+  b: Pick<FactoryItem, "source" | "score" | "createdAt"> & { dueAt?: string | null },
 ): number {
+  const aDue = a.dueAt ? Date.parse(a.dueAt) : Number.NaN;
+  const bDue = b.dueAt ? Date.parse(b.dueAt) : Number.NaN;
+  const aHas = !Number.isNaN(aDue);
+  const bHas = !Number.isNaN(bDue);
   return (
     QUEUE_TIER[a.source] - QUEUE_TIER[b.source] ||
+    (aHas === bHas ? 0 : aHas ? -1 : 1) ||
+    (aHas && bHas ? aDue - bDue : 0) ||
     (b.score ?? 0.5) - (a.score ?? 0.5) ||
     a.createdAt.localeCompare(b.createdAt)
   );

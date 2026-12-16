@@ -46,12 +46,23 @@ export function isStorageBusy(error: unknown): boolean {
   return storageBusyText(`${error.message} ${detail}`);
 }
 
+/** The provider's endpoint is down, not merely busy: another model may still answer. */
+const ENDPOINT_UNAVAILABLE =
+  /endpoint is unavailable|upstream request failed|provider (?:is )?unavailable|service unavailable/i;
 /** OpenCode's error type when it has no usable model for the session. */
 const NO_ROUTE = "provider.no-route";
 /** OpenCode's plain "the session's folder doesn't list this model" message. */
 const MODEL_UNAVAILABLE = /^Model unavailable: \S+$/;
 /** An HTTP status OpenCode gave only in the message: "Request failed: 401", "HTTP 403". */
 const STATUS_IN_MESSAGE = /\b(?:request failed|status(?: code)?|http)\W{0,3}([1-5]\d\d)\b/i;
+
+/** Whether an OpenCode error means the provider's endpoint is unavailable (502/503/504, or it said so). */
+export function endpointUnavailable(error: OcError | undefined): boolean {
+  if (!error) return false;
+  const status = error.status ?? Number(STATUS_IN_MESSAGE.exec(error.message)?.[1] ?? 0);
+  if (status === 502 || status === 503 || status === 504) return true;
+  return ENDPOINT_UNAVAILABLE.test(`${error.type} ${error.message}`);
+}
 
 /**
  * Classify a failed OpenCode turn (§7.3 `ErrorInfo.kind`) from its structured error: the HTTP
@@ -80,6 +91,7 @@ export function classifyOpenCodeError(
   if (status === 429 && QUOTA.test(text)) {
     return { kind: "usage_limit", ...(retryAt ? { retryAt } : {}) };
   }
+  if (endpointUnavailable(error)) return { kind: "provider_unavailable" };
   if (status === 429 || status >= 500 || TRANSIENT.test(text)) return { kind: "transient" };
   return { kind: "fatal" };
 }

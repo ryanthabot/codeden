@@ -472,6 +472,13 @@ export const FactorySetTypeRequest = z.object({
 });
 export type FactorySetTypeRequest = z.infer<typeof FactorySetTypeRequest>;
 
+/** Set or clear the due date of a work item (owner sets it on the control page). */
+export const FactorySetDueRequest = z.object({
+  itemId: Id,
+  dueAt: Timestamp.nullable(),
+});
+export type FactorySetDueRequest = z.infer<typeof FactorySetDueRequest>;
+
 /**
  * Dismiss a failed item that holds no open pull request: it is marked `rejected` with the
  * reason (by default, that you dismissed it and why it had stopped).

@@ -10,6 +10,7 @@ import {
   type FactoryScorecard,
   FactoryScorecardQuery,
   FactoryScreenshots,
+  FactorySetDueRequest,
   FactorySetTypeRequest,
   FactorySpecDecisionRequest,
   FactorySpotCheckRequest,
@@ -106,6 +107,11 @@ export function projectFactoryRoutes(s: AppServices) {
     .post("/:id/factory/set-type", jsonBody(FactorySetTypeRequest), async (c) => {
       const id = c.req.param("id");
       const item = await f.setType(id, c.req.valid("json"), "user");
+      return c.json<FactoryItemResponse>(await f.itemResponse(id, item));
+    })
+    .post("/:id/factory/set-due", jsonBody(FactorySetDueRequest), async (c) => {
+      const id = c.req.param("id");
+      const item = f.setDue(id, c.req.valid("json"));
       return c.json<FactoryItemResponse>(await f.itemResponse(id, item));
     })
     .post("/:id/factory/items/:itemId/retry", jsonBody(FactoryRetryOptions), async (c) => {
