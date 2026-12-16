@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Bot, FolderPlus, GitPullRequest, ListChecks, ShieldAlert, Sparkles } from "lucide-react";
+import { GroupsStrip } from "@/components/groups/groups-strip";
 import { RoleChat } from "@/components/orchestration/role-chat";
 import { WorkOverview } from "@/components/orchestration/work-overview";
 import { ProjectTile } from "@/components/shell/sidebar/project-group";
@@ -96,7 +97,12 @@ export function HomePage() {
   return (
     <RoleChat
       kind="orchestrator"
-      overview={<WorkOverview />}
+      overview={
+        <>
+          <WorkOverview />
+          <GroupsStrip />
+        </>
+      }
       projectId={null}
       empty={(draftKey) => <OrchestratorEmpty draftKey={draftKey} />}
     />

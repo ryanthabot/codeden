@@ -9,6 +9,7 @@ import { prGone } from "./pr-gone";
 import { fixPrompt, tooLargePrompt } from "./prompts";
 import { MERGE_QUEUED } from "./queue";
 import { repairSlot } from "./rebase";
+import { redactDetail } from "./redact";
 import { reviseRoundsAllowed } from "./rereview";
 import { revertBlocked } from "./revert-blocked";
 
@@ -30,7 +31,7 @@ export function failReview(
   const current = ctx.store.updateItem(item.id, (i) => ({
     ...i,
     checks: i.checks.map((c) =>
-      c.name === "review" ? { ...c, state: "fail" as const, detail: reason, at } : c,
+      c.name === "review" ? { ...c, state: "fail" as const, detail: redactDetail(reason), at } : c,
     ),
   }));
   return handleFailure(ctx, project, loop, current);
@@ -118,11 +119,15 @@ export async function handleFailure(
   }
   const next = failItem(ctx, loop, item, reason);
   if (item.pr) {
+    // A public comment: every detail is redacted again at the boundary, whatever its source.
+    const details = failed
+      .map((c) => `- **${c.name}**: ${redactDetail(c.detail ?? "failed")}`)
+      .join("\n");
     await ctx.github
       .comment(
         project.id,
         item.pr.number,
-        `The CodeDen factory's checks failed, so this PR is left for a human:\n\n${failed.map((c) => `- **${c.name}**: ${c.detail ?? "failed"}`).join("\n")}\n\nThe factory keeps it free of merge conflicts until it is merged or closed.`,
+        `The CodeDen factory's checks failed, so this PR is left for a human:\n\n${details}\n\nThe factory keeps it free of merge conflicts until it is merged or closed.`,
       )
       .catch((error: unknown) => ctx.log?.(`factory: comment: ${errorMessage(error)}`));
   }

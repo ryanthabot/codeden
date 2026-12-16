@@ -9,7 +9,7 @@ import { BackendError } from "../src/execution/backend";
 import { type Exec, runTool } from "../src/services/exec";
 import type { GitBroker } from "../src/services/git-broker";
 import { cleanupInboxId } from "../src/services/sessions/worktree-cleanup";
-import { waitUntil } from "./support/harness";
+import { TEST_AVAILABLE_MEMORY, waitUntil } from "./support/harness";
 import { removeTree } from "./support/remove-tree";
 import { ScriptedBackend } from "./support/scripted-backend";
 
@@ -98,6 +98,7 @@ beforeEach(async () => {
     github: { sync: false },
     gitBroker,
     executionBackends: { docker: backend },
+    availableMemory: async () => TEST_AVAILABLE_MEMORY,
   });
   const { project } = await server.services.projects.create({
     source: { type: "local", path: work },

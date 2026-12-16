@@ -1,5 +1,6 @@
 import type { FactoryItem } from "@codeden/contracts";
 import { type FactoryContext, factoryNotice, raiseInbox } from "./context";
+import { redactDetail } from "./redact";
 import { DECISION_INBOX_PREFIX } from "./unattended";
 
 /**
@@ -60,13 +61,16 @@ export function raiseStuck(
   /** What a person can do about it. */
   action: string,
 ): void {
+  // The reason quotes an agent's error output, an audit line or a check detail: the inbox, the
+  // decision and the PM notice get the redacted form (as the item's reason already is).
+  const why = redactDetail(reason);
   const pr = item.pr ?? item.rebuiltFrom;
   const what = `"${item.title}"${pr ? ` (#${pr.number})` : ""}`;
   if (isDarkFactory(ctx, item.projectId)) {
     recordStuckDecision(ctx, item, {
       question: `What to do with ${what}?`,
       decision: `Left for you: ${action}`,
-      why: reason,
+      why,
     });
   } else {
     raiseInbox(ctx, {
@@ -79,7 +83,7 @@ export function raiseStuck(
       issue: item.issue,
       pr,
       title: `Factory item stuck: ${item.title}`,
-      body: `${reason}. ${action}`,
+      body: `${why}. ${action}`,
     });
   }
   factoryNotice(ctx, {
@@ -88,7 +92,7 @@ export function raiseStuck(
     target: "pm",
     event: "failed",
     title: `Stuck, needs the user: ${item.title}`,
-    text: `${reason}. ${action}`,
+    text: `${why}. ${action}`,
     itemIds: [item.id],
   });
 }

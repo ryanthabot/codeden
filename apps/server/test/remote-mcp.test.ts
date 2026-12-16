@@ -12,7 +12,7 @@ import { type RunningServer, startServer } from "../src";
 import type { RunnerClient } from "../src/runner/client";
 import type { Exec } from "../src/services/exec";
 import { sampleSession } from "./helpers";
-import { waitUntil } from "./support/harness";
+import { TEST_AVAILABLE_MEMORY, waitUntil } from "./support/harness";
 import { type InProcessLink, startInProcessLink } from "./support/in-process-link";
 import { removeTree } from "./support/remove-tree";
 
@@ -133,6 +133,7 @@ beforeEach(async () => {
       credentialForProject: async () => undefined,
     },
     askUserWaitMs: 60_000,
+    availableMemory: async () => TEST_AVAILABLE_MEMORY,
     log: (message) => logs.push(message),
   });
   client = server.runners.add({

@@ -149,6 +149,7 @@ export function KillSwitchButton({
       <Button
         size={size}
         variant="outline"
+        className="pointer-coarse:min-h-11"
         disabled={kill.isPending}
         onClick={() => ask("release")}
       >
@@ -163,6 +164,7 @@ export function KillSwitchButton({
       <Button
         size={size}
         variant="destructive"
+        className="pointer-coarse:min-h-11"
         disabled={kill.isPending}
         onClick={() => ask("now")}
       >
@@ -174,6 +176,7 @@ export function KillSwitchButton({
       <>
         <Button
           size={size}
+          className="pointer-coarse:min-h-11"
           disabled={busy}
           onClick={() => (paused ? resumeLoop.mutate() : kill.mutate({ on: false }))}
           title={
@@ -185,7 +188,13 @@ export function KillSwitchButton({
         >
           <Play /> <span className={compact ? "sr-only sm:not-sr-only" : undefined}>Resume</span>
         </Button>
-        <Button size={size} variant="destructive" disabled={busy} onClick={() => ask("now")}>
+        <Button
+          size={size}
+          variant="destructive"
+          className="pointer-coarse:min-h-11"
+          disabled={busy}
+          onClick={() => ask("now")}
+        >
           <Power /> <span className={compact ? "sr-only sm:not-sr-only" : undefined}>Stop now</span>
         </Button>
       </>
@@ -197,7 +206,11 @@ export function KillSwitchButton({
           <Button
             size={compact ? "icon-sm" : size}
             variant={compact ? "ghost" : "destructive"}
-            className={compact ? "text-status-failed hover:text-status-failed" : undefined}
+            className={
+              compact
+                ? "text-status-failed hover:text-status-failed pointer-coarse:size-11"
+                : "pointer-coarse:min-h-11"
+            }
             title="Kill switch"
             disabled={kill.isPending}
           >
@@ -205,8 +218,12 @@ export function KillSwitchButton({
             {!compact && <ChevronDown aria-hidden />}
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-72">
-          <DropdownMenuItem onSelect={() => ask("drain")} data-testid="kill-switch-drain">
+        <DropdownMenuContent align="end" className="w-72 max-w-[calc(100vw-1rem)]">
+          <DropdownMenuItem
+            onSelect={() => ask("drain")}
+            className="pointer-coarse:min-h-11"
+            data-testid="kill-switch-drain"
+          >
             <div>
               <div className="font-medium">Finish current work, then stop</div>
               <div className="text-2xs text-muted-foreground">
@@ -217,6 +234,7 @@ export function KillSwitchButton({
           <DropdownMenuItem
             onSelect={() => ask("now")}
             variant="destructive"
+            className="pointer-coarse:min-h-11"
             data-testid="kill-switch-now"
           >
             <div>
@@ -235,20 +253,21 @@ export function KillSwitchButton({
     <>
       {controls}
       <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
+        {/* dvh and a scrolling body: a tall confirmation fits a phone's screen. */}
         {confirm && (
-          <AlertDialogContent>
+          <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
             <AlertDialogHeader>
               <AlertDialogTitle>{COPY[confirm].title(global)}</AlertDialogTitle>
               <AlertDialogDescription>{COPY[confirm].body(global)}</AlertDialogDescription>
             </AlertDialogHeader>
             {confirm === "drain" && (
-              <div className="flex items-center justify-between gap-3 text-[13px]">
+              <div className="flex flex-col items-stretch gap-2 text-[13px] sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                 <span className="text-muted-foreground" id="drain-limit-hint">
                   If work is still in flight after this long, stop it all at once
                 </span>
                 <Select value={limit} onValueChange={setLimit}>
                   <SelectTrigger
-                    className="h-8 w-40 text-[13px]"
+                    className="h-8 w-full text-[13px] pointer-coarse:h-11 sm:w-40"
                     aria-label="Drain time limit"
                     aria-describedby="drain-limit-hint"
                   >
@@ -265,8 +284,9 @@ export function KillSwitchButton({
               </div>
             )}
             <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogCancel className="pointer-coarse:min-h-11">Cancel</AlertDialogCancel>
               <AlertDialogAction
+                className="pointer-coarse:min-h-11"
                 onClick={() => act(confirm)}
                 variant={confirm === "now" ? "destructive" : "default"}
               >

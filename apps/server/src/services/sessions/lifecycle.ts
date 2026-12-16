@@ -16,6 +16,7 @@ import type { UtilityService } from "../utility";
 import { findConflicts } from "./conflicts";
 import type { SessionRepo } from "./repo";
 import type { SessionService } from "./session-service";
+import { type TurnSlots, unlimitedTurnSlots } from "./turn-slots";
 
 export interface LifecycleDeps {
   db: Db;
@@ -27,6 +28,8 @@ export interface LifecycleDeps {
   tokens: McpTokenStore;
   /** Which sessions a connected UI is watching (the realtime hub's transcript watches). */
   presence?: SessionPresence;
+  /** The turns running at once across every project (issue #4); its slots are freed here. */
+  turnSlots?: TurnSlots;
   log?: (message: string) => void;
 }
 
@@ -46,6 +49,9 @@ const ENDED = new Set(["stopped", "completed"]);
 /** Statuses of a session that has ended: its pending approvals expire with it (#29). */
 const EXPIRED_ON_END = new Set(["completed", "failed", "stopped"]);
 
+/** Statuses after which the session runs no turn: its shared turn slot goes back (issue #4). */
+const SETTLED = new Set(["idle", "interrupted", "completed", "failed", "stopped"]);
+
 /**
  * Reacts to committed events: starts queued sessions whose blockers finished (§8.4 `wait`),
  * sends queued messages when a session goes idle, and runs utility-model hooks after a root
@@ -57,9 +63,12 @@ export class SessionLifecycle {
   private drainAt = 0;
   /** Sessions whose title is being generated. */
   private readonly titling = new Set<string>();
+  private readonly turns: TurnSlots;
   private unsubscribe: (() => void) | undefined;
 
-  constructor(private readonly deps: LifecycleDeps) {}
+  constructor(private readonly deps: LifecycleDeps) {
+    this.turns = deps.turnSlots ?? unlimitedTurnSlots();
+  }
 
   /** The armed queue drain (at the earliest retry time, or 30 s at most). */
   private admissionTimer?: NodeJS.Timeout;
@@ -142,6 +151,13 @@ export class SessionLifecycle {
         const settled = session.status === "idle" || session.status === "failed";
         if (settled && this.deps.sessions.hasOutbox(session.id)) {
           setImmediate(() => void this.deps.sessions.flushOutbox(session.id));
+        }
+        // Its turn is over: the shared slot goes to the next one waiting (issue #4).
+        if (SETTLED.has(session.status) && this.turns.release(session.id)) {
+          setImmediate(() => {
+            this.deps.sessions.resumeTurnWaiters();
+            this.scheduleDrain();
+          });
         }
       } else if (
         (e.type === "agent.item.started" || e.type === "agent.item.completed") &&

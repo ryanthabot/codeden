@@ -5,6 +5,7 @@ import type { AgentEvent, ItemOf, SessionOptions } from "@codeden/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ProviderSession } from "../src/adapter";
 import { OpenCodeAdapter, type OpenCodeAdapterOptions } from "../src/opencode/adapter";
+import { classifyOpenCodeError } from "../src/opencode/errors";
 import type { OpenCodeUtilityModel } from "../src/opencode/one-shot";
 import { validateEventStream } from "../src/replay/validate";
 
@@ -587,6 +588,28 @@ describe("OpenCode session", () => {
     });
   });
 
+  it("stops retrying a dead endpoint after a few attempts, so the model can be switched", async () => {
+    const { reader } = await open();
+    const events = await reader.turn("endpoint");
+    expect(events.at(-1)).toMatchObject({
+      type: "turn.failed",
+      error: {
+        code: "provider_unavailable",
+        kind: "provider_unavailable",
+        message: expect.stringContaining("Endpoint is unavailable"),
+      },
+    });
+    // It asked OpenCode to stop its own retry loop instead of leaving it running forever.
+    await waitFor(() => requests(/\/interrupt$/, "POST").length === 1);
+    // The reported string is a provider failure, not a plain transient one.
+    expect(
+      classifyOpenCodeError({
+        type: "server_error",
+        message: "Upstream request failed: Endpoint is unavailable.",
+      }),
+    ).toEqual({ kind: "provider_unavailable" });
+  });
+
   it("switches model and effort for the next turn", async () => {
     const { session, reader } = await open({ model: "anthropic/claude-opus-5-5" });
     await session.configure?.({ model: "openai/gpt-5.5", effort: "medium" });
@@ -667,6 +690,28 @@ describe("OpenCode session", () => {
     ).toMatchObject({
       item: { code: "resume_failed" },
     });
+  });
+
+  it("resumes a session through a database that answers busy first", async () => {
+    const a = adapter();
+    const first = await open({}, a);
+    await first.reader.turn("hello");
+    const token = first.session.resumeToken();
+    await first.session.close();
+
+    process.env.FAKE_OPENCODE_MODE = "busy-resume";
+    const resumed = await open({ resumeToken: token, model: "anthropic/claude-opus-5-5" }, a);
+    await resumed.reader.until((e) => e.type === "session.updated" && !!e.resumeToken);
+    expect(resumed.session.resumeToken()).toBe(token);
+    // Each busy answer (read, permissions, model) was retried instead of failing the resume.
+    const resumedPid = logged()
+      .filter((r) => r.kind === "start")
+      .at(-1)?.pid;
+    const resumedRequests = (path: RegExp, method: string) =>
+      requests(path, method).filter((r) => r.pid === resumedPid);
+    expect(resumedRequests(new RegExp(`^/api/session/${token}$`), "GET")).toHaveLength(2);
+    expect(resumedRequests(new RegExp(`^/api/session/${token}$`), "PATCH")).toHaveLength(3);
+    expect(resumedRequests(new RegExp(`^/api/session/${token}/model$`), "POST")).toHaveLength(2);
   });
 
   it("stops the server on close (stdin closes, the process exits)", async () => {

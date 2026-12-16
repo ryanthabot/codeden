@@ -41,9 +41,9 @@ export interface PlanOptions {
  * Decide, from a session and its root turns (newest first), whether its last turn is retried
  * and when. Only an idle agent session whose last root turn, a work turn (never a compaction),
  * failed for a passing reason qualifies (`awaitsRetryDecision`); `attempt` counts the
- * consecutive such failures. A transient
- * failure waits `delaysMs[attempt - 1]` after the turn ended, a usage limit until `retryAt`
- * plus the margin. Past the last delay, without a reset time, or switched off: give up. Pure.
+ * consecutive such failures. A transient or provider-unavailable failure waits
+ * `delaysMs[attempt - 1]` after the turn ended, a usage limit until `retryAt` plus the margin.
+ * Past the last delay, without a reset time, or switched off: give up. Pure.
  */
 export function planRetry(
   session: Session,
@@ -93,14 +93,31 @@ export function inAbout(ms: number): string {
   return `in about ${h} h${m % 60 ? ` ${m % 60} min` : ""}`;
 }
 
+/**
+ * Who continues a failed turn: the provider switch that moved it to another model, or the
+ * automatic retry that waits for the limit to reset. A switch decides asynchronously (provider
+ * readiness, the model update), so it holds the turn as soon as the failure arrives; the
+ * automatic retry then waits for it to say whether it took the turn or let it go.
+ */
+export interface ContinuationOwner {
+  /** A switch is deciding who continues this failed turn: the automatic retry waits. */
+  hold(sessionId: string, turnId: string): void;
+  /** The switch continued the turn itself: the automatic retry must never send its own. */
+  takenOver(sessionId: string, turnId: string): void;
+  /** The switch cannot continue the turn: the automatic retry decides about it again. */
+  release(sessionId: string, turnId: string): void;
+}
+
 /** The `codeden` message that continues the session. */
 export function continueMessage(error: ErrorInfo): string {
   const reason =
     error.kind === "usage_limit"
       ? "usage limit reached"
-      : error.message.length > 160
-        ? `${error.message.slice(0, 157)}...`
-        : error.message;
+      : error.kind === "provider_unavailable"
+        ? "provider endpoint unavailable"
+        : error.message.length > 160
+          ? `${error.message.slice(0, 157)}...`
+          : error.message;
   return `Previous turn stopped (${reason}); continue where you left off.`;
 }
 
@@ -121,20 +138,55 @@ export interface AutoRetryDeps {
 /**
  * Automatic retries for agent sessions (§7.3 `ErrorInfo.kind`). A root turn that failed for a
  * passing reason leaves the session idle with no inbox item (the reducer, `awaitsRetryDecision`);
- * this service then continues it with a `codeden` message after a backoff (transient: 20 s,
- * 90 s, 5 min, at most three in a row) or a minute after a usage limit resets, and says so in
- * the transcript. A user message or Stop cancels a pending retry. When the retries run out, or
- * `sessions.autoRetry` is off, the session fails as it always did: `failed` with a `run_failed`
- * inbox item (and the PM notices that come from it). Pending retries are derived from the turns
- * and sessions tables, so a server restart picks them up again. Orchestrator and PM sessions
- * are never retried here.
+ * this service then continues it with a `codeden` message after a backoff (transient or an
+ * unavailable provider endpoint: 20 s, 90 s, 5 min, at most three in a row) or a minute after a
+ * usage limit resets, and says so in the transcript. A user message or Stop cancels a pending
+ * retry. When the retries run out, or `sessions.autoRetry` is off, the session fails as it always
+ * did: `failed` with a `run_failed` inbox item (and the PM notices that come from it). Pending
+ * retries are derived from the turns and sessions tables, so a server restart picks them up
+ * again. Orchestrator and PM sessions are never retried here.
  */
-export class AutoRetry {
+export class AutoRetry implements ContinuationOwner {
   private readonly timers = new Map<string, { turnId: string; timer: NodeJS.Timeout }>();
+  /**
+   * A provider switch deciding a failed turn, by session: the automatic retry waits for it.
+   * `retried` remembers that a retry notice was already in the transcript when the switch took
+   * the turn, so taking it over can resolve that notice instead of leaving it promising a retry.
+   */
+  private readonly switches = new Map<string, { turnId: string; retried: boolean }>();
   private unsubscribe: (() => void) | undefined;
   private stopped = false;
 
   constructor(private readonly deps: AutoRetryDeps) {}
+
+  hold(sessionId: string, turnId: string): void {
+    // A retry already waiting for the session belongs to the turn the switch now decides.
+    const pending = this.timers.get(sessionId);
+    this.dropTimer(sessionId);
+    this.switches.set(sessionId, { turnId, retried: pending?.turnId === turnId });
+  }
+
+  takenOver(sessionId: string, turnId: string): void {
+    const held = this.switches.get(sessionId);
+    if (held?.turnId !== turnId) return;
+    this.switches.delete(sessionId);
+    this.dropTimer(sessionId);
+    // The switch continued the turn itself: the retry notice must not keep promising one.
+    if (held.retried) {
+      this.say(sessionId, turnId, {
+        message: "The provider switch continued this turn, so the automatic retry was cancelled.",
+        data: { cancelled: true },
+      });
+    }
+  }
+
+  release(sessionId: string, turnId: string): void {
+    if (this.switches.get(sessionId)?.turnId !== turnId) return;
+    this.switches.delete(sessionId);
+    if (this.stopped) return;
+    // The switch let the turn go: decide about it again (it may be due now).
+    queueMicrotask(() => this.evaluate(sessionId));
+  }
 
   start(): void {
     this.stopped = false;
@@ -151,6 +203,7 @@ export class AutoRetry {
   stop(): void {
     this.stopped = true;
     this.unsubscribe?.();
+    this.switches.clear();
     for (const { timer } of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
   }
@@ -167,11 +220,13 @@ export class AutoRetry {
       if (e.type === "agent.turn.failed") {
         // Before other listeners' deferred work (a queued message sent to the idle session).
         queueMicrotask(() => this.evaluate(sessionId));
-      } else if (e.type === "agent.turn.started" && this.timers.has(sessionId)) {
-        this.cancel(sessionId, "A new message was sent, so the automatic retry was cancelled.");
+      } else if (e.type === "agent.turn.started") {
+        if (this.timers.has(sessionId))
+          this.cancel(sessionId, "A new message was sent, so the automatic retry was cancelled.");
       } else if (e.type === "session.updated" && this.timers.has(sessionId)) {
         const { session } = e.payload as { session: Session };
         if (session.status !== "idle" || session.archivedAt) {
+          this.switches.delete(sessionId);
           this.cancel(sessionId, "The automatic retry was cancelled.");
         }
       }
@@ -200,11 +255,16 @@ export class AutoRetry {
       .limit(10)
       .all()
       .map(rowToTurnRecord);
-    return planRetry(session, rootTurns, {
+    const decision = planRetry(session, rootTurns, {
       enabled: this.deps.settings().sessions.autoRetry,
       delaysMs: this.deps.delaysMs ?? RETRY_DELAYS_MS,
       usageMarginMs: this.deps.usageMarginMs ?? USAGE_LIMIT_MARGIN_MS,
     });
+    // A provider switch is deciding this turn (or continued it): only it acts on it.
+    if (decision.action !== "none" && this.switches.get(sessionId)?.turnId === decision.turn.id) {
+      return { action: "none" };
+    }
+    return decision;
   }
 
   private schedule(sessionId: string, plan: Extract<RetryDecision, { action: "retry" }>): void {
@@ -272,14 +332,30 @@ export class AutoRetry {
   private cancel(sessionId: string, message: string): void {
     const pending = this.timers.get(sessionId);
     if (!pending) return;
-    clearTimeout(pending.timer);
-    this.timers.delete(sessionId);
+    this.dropTimer(sessionId);
+    this.say(sessionId, pending.turnId, { message, data: { cancelled: true } });
+  }
+
+  /** Replace the retry's notice on a turn with a final one. */
+  private say(
+    sessionId: string,
+    turnId: string,
+    body: { message: string; data: Record<string, string | number | boolean> },
+  ): void {
     const turn = this.deps.db
       .select()
       .from(turns)
-      .where(and(eq(turns.sessionId, sessionId), eq(turns.id, pending.turnId)))
+      .where(and(eq(turns.sessionId, sessionId), eq(turns.id, turnId)))
       .get();
-    if (turn) this.notice(sessionId, rowToTurnRecord(turn), { message, data: { cancelled: true } });
+    if (turn) this.notice(sessionId, rowToTurnRecord(turn), body);
+  }
+
+  /** Clear a session's waiting retry without saying anything in its transcript. */
+  private dropTimer(sessionId: string): void {
+    const pending = this.timers.get(sessionId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.timers.delete(sessionId);
   }
 
   /** The retry's notice in the failed turn, replaced as the retry's state changes. */

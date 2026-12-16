@@ -9,8 +9,11 @@ import type {
   CliUpdateStatus,
   CompactSessionResponse,
   ConflictRecord,
+  ControlSummary,
+  CreateProjectGroupRequest,
   CreateProjectRequest,
   CreateProjectResponse,
+  CrossProjectPlan,
   DiffResult,
   DiffScope,
   DisconnectGithubResponse,
@@ -30,8 +33,10 @@ import type {
   InboxItem,
   LoginCommandResponse,
   LoginToolId,
+  PlanCrossProjectRequest,
   Project,
   ProjectChecksResponse,
+  ProjectGroup,
   ProjectModelsResponse,
   ProviderHistoryResponse,
   RefreshModelsResponse,
@@ -66,6 +71,7 @@ import type {
   TranscriptMessage,
   TranscriptSearchResponse,
   UiServerMessage,
+  UpdateProjectGroupRequest,
   UpdateProjectRequest,
   UpdateSessionRequest,
   UpdateStatus,
@@ -74,6 +80,7 @@ import type {
   WorkspaceResult,
 } from "@codeden/contracts";
 import type { AutomationsApi } from "./automations-api";
+import type { ControlApi } from "./control-api";
 import type { FactoryApi } from "./factory-api";
 import type {
   AgentConfigApi,
@@ -271,9 +278,33 @@ export interface CodeDenClient {
    * while a session of the project is working or about to (`ACTIVE_SESSION_STATUSES`).
    */
   archiveProject(projectId: string): Promise<void>;
+  /** Create a group of projects (organisation only; see `ProjectGroup`). */
+  createProjectGroup(input: CreateProjectGroupRequest): Promise<ProjectGroup>;
+  /** Rename a group or change its members; nothing in the projects changes. */
+  updateProjectGroup(groupId: string, patch: UpdateProjectGroupRequest): Promise<ProjectGroup>;
+  /** Delete the group only: its projects, their work and its plans stay. */
+  deleteProjectGroup(groupId: string): Promise<void>;
+  /**
+   * Plan one change across a group: the brief starts one agent session per active project and
+   * the plan keeps a part for each, followed by its session (Send once tracking, #24, can
+   * replace this when it lands).
+   */
+  planCrossProject(groupId: string, input: PlanCrossProjectRequest): Promise<CrossProjectPlan>;
+  /**
+   * Every plan of a group, oldest first. The snapshot carries only the newest ones per group,
+   * so the group page loads the rest with this when the owner asks for older plans.
+   */
+  getProjectGroupPlans(groupId: string): Promise<CrossProjectPlan[]>;
   readonly automations: AutomationsApi;
   /** Autonomy modes, the vision, the factory panel and kill switches (§10.1, experimental). */
   readonly factory: FactoryApi;
+  /**
+   * The owner's daily summary across every project (the control page): today's merges, what is
+   * stuck and why, and what needs an answer. Computed when read; nothing is stored.
+   */
+  controlSummary(): Promise<ControlSummary>;
+  /** The owner's model scores across projects (#20). */
+  readonly control: ControlApi;
 
   // Settings.
   updateSettings(patch: SettingsPatch): Promise<Settings>;

@@ -39,6 +39,7 @@ import { seenSetups, settleSetup } from "./setup-gate";
 import { clearStartStep, setStartStep } from "./start-progress";
 import { StartSlots } from "./start-slots";
 import { tokenSaverNote } from "./token-saver";
+import { TurnLimitError, type TurnSlots, type TurnWait, unlimitedTurnSlots } from "./turn-slots";
 import { setUnanswered, unansweredCode } from "./unanswered-start";
 
 export interface LauncherDeps extends RunnerDeps {
@@ -78,6 +79,11 @@ export interface LauncherDeps extends RunnerDeps {
    * yield while the machine is busy.
    */
   startSlots?: StartSlots;
+  /**
+   * The turns running at once across every project (issue #4). A start that begins a turn takes
+   * one; without it, starts are not limited by turns.
+   */
+  turnSlots?: TurnSlots;
 }
 
 /**
@@ -122,9 +128,11 @@ const NOTHING_RUNS = new Set(["open_failed", "unknown_provider"]);
  */
 export class SessionLauncher {
   private readonly slots: StartSlots;
+  private readonly turns: TurnSlots;
 
   constructor(private readonly deps: LauncherDeps) {
     this.slots = deps.startSlots ?? new StartSlots();
+    this.turns = deps.turnSlots ?? unlimitedTurnSlots();
   }
 
   /**
@@ -233,6 +241,38 @@ export class SessionLauncher {
   }
 
   /**
+   * Every shared turn slot is taken (or memory is below the reserve): the start waits in the
+   * session queue, saying why and its place in line, and is retried when a slot frees or at
+   * `retryAt` (issue #4). It is the same session, keeping its pending input and workspace, so a
+   * restart resumes it too.
+   */
+  private waitForTurn(sessionId: string, opts: LaunchOptions, wait: TurnWait): void {
+    const { repo } = this.deps;
+    const current = repo.find(sessionId);
+    if (current?.session.status !== "starting") return;
+    repo.setStartMeta(sessionId, (m) => ({
+      ...defaultMeta(opts.workspace),
+      ...m,
+      pending: { workspace: opts.workspace, input: opts.input, attempts: m?.pending?.attempts },
+    }));
+    repo.update(sessionId, (s) => ({
+      ...s,
+      status: "queued",
+      workspace: {
+        ...s.workspace,
+        waiting: {
+          code: "turn",
+          reason: wait.reason,
+          position: wait.position,
+          retryAt: new Date(Date.now() + 5000).toISOString(),
+        },
+      },
+    }));
+    clearStartStep(repo, sessionId);
+    this.deps.log?.(`session ${sessionId}: ${wait.reason}`);
+  }
+
+  /**
    * Start a session: in a project whose sessions run in containers, it gets its own first
    * (`docs/remote-runners.md` §8). A start that fails after that removes the container again
    * and forgets it, so the next message starts over in a new one rather than anywhere else.
@@ -291,7 +331,17 @@ export class SessionLauncher {
     const sessionId = session.id;
     const runner = runnerForSession(this.deps, sessionId);
     await this.requireRunner(runner);
+    // A turn takes its shared slot before a start slot: a turn waiting for capacity must not
+    // hold the machine's start slot (issue #4).
+    const brief = this.pendingBrief(sessionId);
+    const turn = opts.input || brief ? await this.turns.admit(session) : null;
+    if (turn && !turn.granted) {
+      this.waitForTurn(sessionId, opts, turn.wait);
+      return;
+    }
+    const releaseTurn = turn?.granted ? turn.release : undefined;
     const release = await this.takeStartSlot(runner, sessionId);
+    let opened = false;
     try {
       setStartStep(repo, sessionId, "workspace");
       const runnerEnv = await this.credentials(runner, session);
@@ -339,7 +389,6 @@ export class SessionLauncher {
         workspaceStart: null,
         ...(ws.fallback ? { workspaceFallback: ws.fallback } : {}),
       }));
-      const brief = this.pendingBrief(sessionId);
       const input = brief ? withHandoffBrief(brief, opts.input) : opts.input;
       setStartStep(repo, sessionId, "opening");
       const result = await this.open(
@@ -354,6 +403,7 @@ export class SessionLauncher {
         withSetupNote(input, ws.setupNote),
         runnerEnv,
       );
+      opened = true;
       if (brief) this.briefDelivered(sessionId);
       repo.update(sessionId, (s) => ({
         ...s,
@@ -363,6 +413,8 @@ export class SessionLauncher {
       }));
     } finally {
       release();
+      // The turn never started: its shared slot goes back (one that did is released when it ends).
+      if (!opened) releaseTurn?.();
       clearStartStep(repo, sessionId);
     }
   }
@@ -410,14 +462,20 @@ export class SessionLauncher {
     }
     const runner = runnerForSession(this.deps, session.id);
     await this.requireRunner(runner);
+    // A resumed turn takes its shared slot before a start slot (issue #4).
+    const brief = this.pendingBrief(session.id);
+    const turn = input || brief ? await this.turns.admit(session) : null;
+    if (turn && !turn.granted) throw new TurnLimitError(turn.wait);
+    const releaseTurn = turn?.granted ? turn.release : undefined;
     const release = await this.takeStartSlot(runner, session.id);
+    let opened = false;
     try {
       setStartStep(this.deps.repo, session.id, "workspace");
       const { session: current, setupNote } = await this.restoreWorktree(session);
-      const brief = this.pendingBrief(session.id);
       const first = brief ? withHandoffBrief(brief, input) : input;
       setStartStep(this.deps.repo, session.id, "opening");
       const result = await this.open(runner, current, withSetupNote(first, setupNote));
+      opened = true;
       if (brief) this.briefDelivered(session.id);
       this.deps.repo.update(session.id, (s) => ({
         ...s,
@@ -426,6 +484,7 @@ export class SessionLauncher {
       }));
     } finally {
       release();
+      if (!opened) releaseTurn?.();
       clearStartStep(this.deps.repo, session.id);
     }
   }

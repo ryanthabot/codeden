@@ -1,5 +1,5 @@
 import type { Session, UserInputInit } from "@codeden/contracts";
-import { Paperclip } from "lucide-react";
+import { FileIcon, ImageIcon, Paperclip } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -12,10 +12,17 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSnapshotData } from "@/lib/queries";
 import { useComposerBounds } from "@/lib/toast-placement";
 import { cn } from "@/lib/utils";
+import { useViewport } from "@/lib/viewport";
 import type { SpeechToText } from "@/lib/voice/engines";
 import { type Draft, getDraft, useComposerStore } from "@/stores/composer";
 import { AttachmentStrip, filesToAttachments, toInputAttachments } from "./attachments";
@@ -105,6 +112,8 @@ export function ComposerBox({
   const ownRef = useRef<HTMLTextAreaElement>(null);
   const ref = textareaRef ?? ownRef;
   const fileInput = useRef<HTMLInputElement>(null);
+  const photoInput = useRef<HTMLInputElement>(null);
+  const { coarse } = useViewport();
   const box = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   // Toasts are lifted clear of the box (its Send, Stop and pickers) wherever they would cover it.
@@ -130,6 +139,19 @@ export function ComposerBox({
       toast.error("Couldn't attach the file", { description: (e as Error).message });
     }
   };
+  // Touch screens get a Photos / Files menu: a file input that takes any type hides the
+  // phone's gallery, so the photos come from a second, image-only input.
+  const attachButton = (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      className="text-muted-foreground"
+      onClick={coarse ? undefined : () => fileInput.current?.click()}
+      aria-label="Attach files"
+    >
+      <Paperclip />
+    </Button>
+  );
   const onPaste = (e: ClipboardEvent) => {
     const files = Array.from(e.clipboardData.files);
     if (files.length === 0) return;
@@ -194,20 +216,33 @@ export function ComposerBox({
               hidden
               onChange={(e) => void attach(Array.from(e.target.files ?? []))}
             />
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="text-muted-foreground"
-                  onClick={() => fileInput.current?.click()}
-                  aria-label="Attach files"
-                >
-                  <Paperclip />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>Attach files or paste an image</TooltipContent>
-            </Tooltip>
+            {/* Images only, no `capture`: phones open their photo picker (gallery) for it. */}
+            <input
+              ref={photoInput}
+              type="file"
+              accept="image/*"
+              multiple
+              hidden
+              onChange={(e) => void attach(Array.from(e.target.files ?? []))}
+            />
+            {coarse ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>{attachButton}</DropdownMenuTrigger>
+                <DropdownMenuContent align="start" side="top">
+                  <DropdownMenuItem onSelect={() => photoInput.current?.click()}>
+                    <ImageIcon /> Photos
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => fileInput.current?.click()}>
+                    <FileIcon /> Files
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>{attachButton}</TooltipTrigger>
+                <TooltipContent>Attach files or paste an image</TooltipContent>
+              </Tooltip>
+            )}
             {options}
             <div className="ml-auto flex items-center gap-1">
               {actions}

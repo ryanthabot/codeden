@@ -1,11 +1,20 @@
 import type { EventEnvelope, NewEvent } from "@codeden/contracts";
 import { eq } from "drizzle-orm";
-import { automationToRow, inboxToRow, projectToRow, runToRow, sessionToRow } from "../db/rows";
+import {
+  automationToRow,
+  inboxToRow,
+  projectGroupToRow,
+  projectToRow,
+  runToRow,
+  sessionToRow,
+} from "../db/rows";
 import {
   artifacts,
   automationRuns,
   automations,
+  crossProjectPlans,
   inboxItems,
+  projectGroups,
   projects,
   sessions,
 } from "../db/schema";
@@ -61,6 +70,25 @@ export function applyProjection(tx: Tx, e: EventEnvelope): NewEvent[] {
         tx.update(projects).set({ sortOrder: index }).where(eq(projects.id, id)).run();
       });
       return [];
+    case "projectGroup.saved": {
+      const row = projectGroupToRow(e.payload.group);
+      tx.insert(projectGroups)
+        .values(row)
+        .onConflictDoUpdate({ target: projectGroups.id, set: row })
+        .run();
+      return [];
+    }
+    case "projectGroup.deleted":
+      tx.delete(projectGroups).where(eq(projectGroups.id, e.payload.groupId)).run();
+      return [];
+    case "crossProjectPlan.created": {
+      const { plan } = e.payload;
+      tx.insert(crossProjectPlans)
+        .values({ id: plan.id, groupId: plan.groupId, plan, createdAt: plan.createdAt })
+        .onConflictDoNothing()
+        .run();
+      return [];
+    }
     case "session.created":
     case "session.updated": {
       const row = sessionToRow(e.payload.session);

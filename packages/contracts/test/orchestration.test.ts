@@ -371,6 +371,18 @@ describe("session archive and worktree cleanup (§9)", () => {
     expect(ProviderSwitchData.parse(JSON.parse(JSON.stringify(byModel)))).toEqual(byModel);
     const stuck = { reason: "no_fallback", from: "claude", to: null, retryAt: null };
     expect(ProviderSwitchData.parse(stuck)).toEqual(stuck);
+    // An unavailable endpoint (no reset time) is a switch reason of its own.
+    const down = {
+      reason: "provider_unavailable",
+      from: "opencode",
+      fromModel: "opencode-go/a",
+      to: "opencode",
+      toModel: "opencode/b",
+      retryAt: null,
+    };
+    expect(ProviderSwitchData.parse(JSON.parse(JSON.stringify(down)))).toEqual(down);
+    const noWay = { ...stuck, cause: "provider_unavailable" };
+    expect(ProviderSwitchData.parse(noWay)).toEqual(noWay);
     const removed = {
       reason: "model_removed",
       from: "opencode",

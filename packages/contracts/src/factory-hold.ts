@@ -79,12 +79,13 @@ export type FactoryHoldKind = z.infer<typeof FactoryHoldKind>;
 
 /**
  * An issue the loop skips because it carries the hold label (`FactoryStatus.held`): one intake
- * hasn't taken in, or one whose item waits in the queue, parked. Work already under way when its
- * issue was held carries on and is listed with the rest of the work in progress instead.
+ * hasn't taken in, or one whose item waits in the queue, parked, or is failed for a reason outside
+ * its code (not recovered while held). Work already under way when its issue was held carries on
+ * and is listed with the rest of the work in progress instead.
  */
 export const FactoryHeldIssue = z.object({
   issue: GitHubIssueRef,
-  /** Its work item, parked in the queue; null when intake hasn't taken the issue in. */
+  /** Its work item, parked; null when intake hasn't taken the issue in. */
   itemId: Id.nullable(),
   /**
    * What holds it: `recorded` — CodeDen made a hold record for it (`factory_hold_issue`, or the UI)

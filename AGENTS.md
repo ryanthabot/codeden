@@ -40,6 +40,7 @@ Node 24+ and pnpm 10 (`corepack enable`).
 | `pnpm lint` / `pnpm format` | Biome check / Biome fix + format |
 | `pnpm test` | Vitest, the fast suites (what CI and the release run) |
 | `pnpm test:slow` | The real-browser and real-process suites (Chromium, terminals, detached runners). Not in CI; run them when working in those areas |
+| `pnpm perf` | The session benchmark (#7): memory, CPU, start time and API response at 5, 15 and 30 sessions with the Fake provider. Manual, not in CI. `-- --sessions 5,15` for fewer points; `pnpm --silent perf -- --json` for one diffable JSON document |
 | `pnpm e2e` | Not in CI. Build the web app and the CLI, then Playwright (`apps/web/e2e`) against a real server + runner with an isolated home and the Fake provider; the update spec also runs the built CLI against a local fake npm registry (first run: `pnpm --filter @codeden/web exec playwright install chromium`) |
 | `pnpm desktop:dev` | Build the web UI and the desktop bundle, then run the desktop app from the checkout with home `.codeden-dev/` and the Fake provider (attaches to `pnpm dev`'s server when it runs). Pass options after `--`, e.g. `pnpm desktop:dev -- --home <dir>` |
 | `pnpm desktop:build` | `pnpm build`, then the unpacked desktop app for this OS in `apps/desktop/release/` (`pnpm desktop:dist` builds the installers) |

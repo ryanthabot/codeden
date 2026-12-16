@@ -22,6 +22,7 @@ import { sessionSnapshot } from "../services/sessions/snapshot";
 import { agentConfigRoutes, sessionAgentConfigRoutes } from "./agent-config";
 import { automationRoutes, projectAutomationRoutes } from "./automations";
 import { browserRoutes, sessionBrowserRoutes } from "./browser";
+import { controlRoutes } from "./control";
 import { executionRoutes } from "./execution";
 import { factoryRoutes, projectFactoryRoutes } from "./factory";
 import { githubRoutes, projectGithubRoutes, prRoutes, sessionGithubRoutes } from "./github";
@@ -29,6 +30,7 @@ import { imageRoutes } from "./images";
 import { inboxRoutes } from "./inbox";
 import { authRoutes, type NetworkRouteContext, networkRoutes } from "./network";
 import { conflictRoutes, orchestrationRoutes } from "./orchestration";
+import { projectGroupRoutes } from "./project-groups";
 import { projectRoutes } from "./projects";
 import { remoteImageRoutes } from "./remote-image";
 import { searchRoutes } from "./search";
@@ -80,6 +82,7 @@ export function createApi(ctx: ApiContext) {
         c.json(sessionSnapshot(s, c.req.param("id"), c.req.valid("query"))),
       )
       .route("/projects", projectRoutes(s))
+      .route("/control", controlRoutes(s))
       .route("/execution", executionRoutes(s))
       .route("/projects", projectGithubRoutes(s))
       .route("/projects", projectFactoryRoutes(s))
@@ -101,6 +104,7 @@ export function createApi(ctx: ApiContext) {
       .route("/inbox", inboxRoutes(s))
       .route("/orchestration", orchestrationRoutes(s))
       .route("/conflicts", conflictRoutes(s))
+      .route("/project-groups", projectGroupRoutes(s))
       .route("/automations", automationRoutes(s))
       .route("/projects", projectAutomationRoutes(s))
       .route("/usage", usageRoutes(s))
@@ -199,6 +203,8 @@ function buildSnapshot(ctx: ApiContext): Snapshot {
     archivedSessionCounts: archivedSessionCounts(s.db),
     inbox: s.inbox.list({ status: "open" }),
     automations: s.db.select().from(automations).all().map(rowToAutomation),
+    projectGroups: s.projectGroups.list(),
+    crossProjectPlans: s.projectGroups.snapshotPlans(),
     scheduled: s.orchestration.automation.listScheduledRuns(null, 20),
     roleSessions: s.orchestration.roles.refs(),
     ...ctx.runnerStatus(),

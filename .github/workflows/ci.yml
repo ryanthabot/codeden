@@ -98,61 +98,10 @@ jobs:
         run: pnpm exec vitest run apps/cli/test/self-update.integration.test.ts
         env:
           CODEDEN_REQUIRE_CLI_DIST: "1"
+      # The packed CLI check lives in one script so the upstream sync runs exactly the same
+      # one (scripts/check-packed-cli.sh).
       - name: Install the packed tarball and run it
-        shell: bash
-        run: |
-          cd apps/cli
-          npm pack --pack-destination "$RUNNER_TEMP"
-          # The Claude Agent SDK is never shipped in the tarball (it is installed on demand).
-          mkdir "$RUNNER_TEMP/tarball" && (cd "$RUNNER_TEMP/tarball" && tar xzf ../codeden-*.tgz)
-          if grep -rlE "Anthropic PBC|Native CLI binary for" "$RUNNER_TEMP/tarball"; then
-            echo "::error::the tarball contains Claude Agent SDK code"; exit 1
-          fi
-          if grep -q "claude-agent-sdk@" "$RUNNER_TEMP/tarball/package/dist/THIRD-PARTY-NOTICES.txt"; then
-            echo "::error::THIRD-PARTY-NOTICES lists the Claude Agent SDK as bundled"; exit 1
-          fi
-          mkdir "$RUNNER_TEMP/install-check" && cd "$RUNNER_TEMP/install-check"
-          npm init -y > /dev/null
-          npm install "$RUNNER_TEMP"/codeden-*.tgz
-          # Pure-JS deps are bundled; only native modules and playwright-core are installed.
-          du -sh node_modules
-          ls node_modules
-          if [ -e node_modules/@anthropic-ai ]; then
-            echo "::error::the packed CLI installed @anthropic-ai packages"; exit 1
-          fi
-          npx codeden --version
-          export CODEDEN_HOME="$RUNNER_TEMP/codeden-home"
-          npx codeden doctor --home "$CODEDEN_HOME" | tee doctor.txt || true
-          grep -q "ok  Terminals" doctor.txt
-          grep -q "ok  Keychain" doctor.txt || echo "::warning::keychain module did not load"
-          grep -q -- "--  Claude Code support" doctor.txt
-          # On-demand install of Claude Code support, then doctor loads it and checks the version
-          # (no real session: CI has no `claude`).
-          npx codeden doctor --install --home "$CODEDEN_HOME" | tee doctor-install.txt || true
-          grep -q "ok  Claude Code support  SDK " doctor-install.txt
-          du -sh "$CODEDEN_HOME/deps"
-          ls "$CODEDEN_HOME/deps/node_modules/@anthropic-ai"
-          if [ "$(ls "$CODEDEN_HOME/deps/node_modules/@anthropic-ai")" != "claude-agent-sdk" ]; then
-            echo "::error::on-demand install added platform binaries or peers"; exit 1
-          fi
-          # Start it like a user would and check the API and the web UI are served.
-          CODEDEN_UPDATE_CHECK=0 npx codeden --home "$CODEDEN_HOME" --port 4791 --no-open > server.log 2>&1 &
-          for i in $(seq 1 60); do
-            curl -sf http://127.0.0.1:4791/api/health > health.json && break
-            sleep 1
-          done
-          cat health.json
-          grep -q '"ok":true' health.json
-          TOKEN=$(tr -d '\r\n' < "$CODEDEN_HOME/install-token")
-          # Responses go to a file before grep reads them: `curl | grep -q` fails the step with
-          # curl's exit 23 when grep finds its match and closes the pipe before curl has written
-          # everything (#539).
-          curl -sf -H "cookie: codeden_token_4791=$TOKEN" http://127.0.0.1:4791/ > index.html
-          grep -q "<title>CodeDen" index.html
-          curl -sf -H "authorization: Bearer $TOKEN" http://127.0.0.1:4791/api/automations/templates > templates.json
-          grep -q security-audit templates.json
-          npx codeden stop --home "$CODEDEN_HOME" || true
-          cat server.log
+        run: bash scripts/check-packed-cli.sh
 
   # The one check to require in branch protection: green when every check passed, or when they
   # were skipped because the change only touches documentation.

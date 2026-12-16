@@ -17,6 +17,8 @@ export interface Viewport {
   railNav: boolean;
   /** The right panel opens as an overlay sheet. */
   sheetPanels: boolean;
+  /** Touch is the main input (coarse pointer): no hover, no double-click. */
+  coarse: boolean;
 }
 
 const QUERIES = {
@@ -50,7 +52,13 @@ function subscribe(onChange: () => void): () => void {
 export function viewportFrom(flags: Record<Key, boolean>): Viewport {
   const drawerNav = flags.phone || (flags.narrow && flags.coarse);
   const railNav = !drawerNav && flags.medium && flags.coarse;
-  return { phone: flags.phone, drawerNav, railNav, sheetPanels: drawerNav || railNav };
+  return {
+    phone: flags.phone,
+    drawerNav,
+    railNav,
+    sheetPanels: drawerNav || railNav,
+    coarse: flags.coarse,
+  };
 }
 
 /** The current layout modes, updated as the window resizes or rotates. */

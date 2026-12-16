@@ -1,4 +1,4 @@
-import type { Project } from "@codeden/contracts";
+import type { Project, Session } from "@codeden/contracts";
 import type { FactoryContext } from "./context";
 import { freeSlots } from "./policy";
 import { isBusy } from "./sessions";
@@ -128,12 +128,20 @@ export class SlotBoard {
   }
 }
 
+/**
+ * A session queued for a shared turn (issue #4): the turn limit holds it, not the project's
+ * agent slots, so a builder waiting for one doesn't use its project's slot.
+ */
+function waitingForTurn(s: Session): boolean {
+  return s.status === "queued" && s.workspace?.waiting?.code === "turn";
+}
+
 /** Factory sessions holding a slot, counting idle ones woken on this tick (`except` left out). */
 export function busySlots(ctx: FactoryContext, projectId: string, except?: string): number {
   const woken = ctx.slots.wokenThisTick(projectId);
   return ctx.sessions
     .list(projectId)
-    .filter((s) => s.id !== except && (isBusy(s) || woken.has(s.id))).length;
+    .filter((s) => s.id !== except && (isBusy(s) || woken.has(s.id)) && !waitingForTurn(s)).length;
 }
 
 /**

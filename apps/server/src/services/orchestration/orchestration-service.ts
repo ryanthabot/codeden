@@ -24,6 +24,7 @@ import type { InboxService } from "../inbox-service";
 import type { ProjectService } from "../projects/project-service";
 import type { RunnerPort } from "../runner-port";
 import { inArchivedProject } from "../sessions/archived-project";
+import type { ContinuationOwner } from "../sessions/auto-retry";
 import { mayHaveStarted } from "../sessions/input-decorator";
 import type { SessionRepo } from "../sessions/repo";
 import type { SessionService } from "../sessions/session-service";
@@ -89,6 +90,13 @@ export interface OrchestrationDeps {
   timezone?: () => string;
   /** Ids of the providers ready for new work (installed, signed in), for a role's fallback. */
   readyProviders?: () => Promise<string[]>;
+  /** A provider's readiness line for people, for a role that can't start ("Codex is not signed in: run `codex login`"). */
+  providerMessage?: (provider: string) => string | null;
+  /**
+   * Who continues a failed turn. A usage limit's switch and the automatic retry both act on the
+   * same failure; the switch holds the turn while it decides, so only one continuation is sent.
+   */
+  continuations?: ContinuationOwner;
   /** The factory loop of a project, for the status digest (null outside the factory modes). */
   factoryLoop?: (projectId: string) => ProjectStatus["factory"];
   options?: OrchestrationOptions;
@@ -123,6 +131,9 @@ export class OrchestrationService {
   constructor(private readonly deps: OrchestrationDeps) {
     this.roles = new RoleSessions({
       ...deps,
+      // A role session that failed to start is moved to another provider like one at its
+      // limit, or its owner is told what to fix.
+      onStartFailed: (session) => this.limits.startFailed(session),
       // An `ask_pm` whose question moved with the queue gets its answer from the new session.
       onMoved: (from, to, why) => {
         this.asks.retarget(from.id, to.id);
@@ -158,6 +169,7 @@ export class OrchestrationService {
     });
     this.wakes = new WakeScheduler((key) => this.fire(key), {
       ...deps.options?.wake,
+      log: deps.log,
       onSuppressed: (key, until) =>
         deps.log?.(
           `orchestration: loop guard holds wakes for ${key} until ${new Date(until).toISOString()}`,
@@ -218,6 +230,7 @@ export class OrchestrationService {
       }
     });
     this.delivery.rearm();
+    this.limits.rearm();
     this.reminders.start();
   }
 

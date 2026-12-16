@@ -35,6 +35,7 @@ const NewAutomationPage = lazyRouteComponent(
   "NewAutomationPage",
 );
 const AutomationsPage = lazyRouteComponent(() => import("@/routes/automations"), "AutomationsPage");
+const ControlPage = lazyRouteComponent(() => import("@/routes/control"), "ControlPage");
 const FactoryItemPage = lazyRouteComponent(
   () => import("@/routes/factory-item"),
   "FactoryItemPage",
@@ -43,6 +44,7 @@ const FactoryViewPage = lazyRouteComponent(
   () => import("@/routes/factory-view"),
   "FactoryViewPage",
 );
+const GroupPage = lazyRouteComponent(() => import("@/routes/group"), "GroupPage");
 const HomePage = lazyRouteComponent(() => import("@/routes/home"), "HomePage");
 const InboxPage = lazyRouteComponent(() => import("@/routes/inbox"), "InboxPage");
 const MemoryPage = lazyRouteComponent(() => import("@/routes/memory"), "MemoryPage");
@@ -338,6 +340,16 @@ const agentsRoute = createRoute({
   }),
 });
 
+/** One group of projects (control page): every member's state and its cross-project plans. */
+const groupRoute = createRoute({
+  getParentRoute: () => shell,
+  path: "/groups/$groupId",
+  component: withPage(GroupPage, function Group() {
+    const { groupId } = groupRoute.useParams();
+    return <GroupPage key={groupId} groupId={groupId} />;
+  }),
+});
+
 const inboxRoute = createRoute({
   getParentRoute: () => shell,
   path: "/inbox",
@@ -347,6 +359,15 @@ const inboxRoute = createRoute({
   component: withPage(InboxPage, function Inbox() {
     const { item } = inboxRoute.useSearch();
     return <InboxPage focusItemId={item} />;
+  }),
+});
+
+/** The control page: one view across projects (daily summary, proof and model scores). */
+const controlRoute = createRoute({
+  getParentRoute: () => shell,
+  path: "/control",
+  component: withPage(ControlPage, function Control() {
+    return <ControlPage />;
   }),
 });
 
@@ -364,7 +385,9 @@ const reportsRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   shell.addChildren([
     createRoute({ getParentRoute: () => shell, path: "/", component: HomePage }),
+    groupRoute,
     inboxRoute,
+    controlRoute,
     reportsRoute,
     searchRoute,
     sessionRoute,

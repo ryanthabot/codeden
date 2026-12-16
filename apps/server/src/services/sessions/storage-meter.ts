@@ -1,4 +1,3 @@
-import { readdirSync } from "node:fs";
 import { lstat, readdir, statfs } from "node:fs/promises";
 import { join, sep } from "node:path";
 import type { Settings } from "@codeden/contracts";
@@ -97,20 +96,20 @@ async function measure(root: string, dirs: Map<string, DirEntry>): Promise<Size>
   return { bytes, singleLinkBytes };
 }
 
-export function children(dir: string) {
+/** The folders directly under `dir`, asynchronously: a scan never holds the event loop. */
+export async function children(dir: string) {
   try {
-    return readdirSync(dir, { withFileTypes: true })
+    return (await readdir(dir, { withFileTypes: true }))
       .filter((e) => e.isDirectory() && !e.isSymbolicLink())
       .map((e) => join(dir, e.name));
   } catch {
     return [];
   }
 }
-export function inventory(home: string) {
+export async function inventory(home: string) {
   const base = join(home, "wt");
-  return children(base)
-    .filter((dir) => dir !== join(base, ".trash"))
-    .flatMap(children);
+  const projects = (await children(base)).filter((dir) => dir !== join(base, ".trash"));
+  return (await Promise.all(projects.map(children))).flat();
 }
 export class StorageMeter {
   private cache = new Map<string, CacheEntry>();
@@ -171,7 +170,7 @@ export class StorageMeter {
     return this.refreshing;
   }
   private async scan() {
-    const dirs = [...inventory(this.home), join(this.home, "box-backups")];
+    const dirs = [...(await inventory(this.home)), join(this.home, "box-backups")];
     this.total = (await Promise.all(dirs.map((dir) => this.measurePath(dir)))).reduce(
       (n, s) => n + s.bytes,
       0,

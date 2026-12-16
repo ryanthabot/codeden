@@ -154,7 +154,12 @@ describe("speechExcerpt", () => {
 
 describe("Settings.sessions", () => {
   it("turns PR feedback on by default, so settings files from before it existed still load", () => {
-    expect(defaultSettings().sessions).toEqual({ prFeedback: true, autoRetry: true });
+    expect(defaultSettings().sessions).toEqual({
+      prFeedback: true,
+      autoRetry: true,
+      maxConcurrentTurns: "auto",
+      memoryReserveGb: 2,
+    });
     expect(Settings.parse({ worktrees: { cleanup: false } }).sessions.prFeedback).toBe(true);
     // Saved before automatic retries existed.
     expect(Settings.parse({ sessions: { prFeedback: false } }).sessions.autoRetry).toBe(true);
@@ -165,5 +170,15 @@ describe("Settings.sessions", () => {
     expect(Settings.parse(JSON.parse(JSON.stringify(off)))).toEqual(off);
     expect(off.sessions.prFeedback).toBe(false);
     expect(Settings.safeParse({ sessions: { prFeedback: "yes" } }).success).toBe(false);
+  });
+
+  it("round-trips the shared turn limit and its memory reserve", () => {
+    const parsed = Settings.parse({ sessions: { maxConcurrentTurns: 4, memoryReserveGb: 1.5 } });
+    expect(Settings.parse(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
+    expect(parsed.sessions.maxConcurrentTurns).toBe(4);
+    expect(parsed.sessions.memoryReserveGb).toBe(1.5);
+    expect(Settings.parse({}).sessions.maxConcurrentTurns).toBe("auto");
+    expect(Settings.safeParse({ sessions: { maxConcurrentTurns: 0 } }).success).toBe(false);
+    expect(Settings.safeParse({ sessions: { maxConcurrentTurns: "many" } }).success).toBe(false);
   });
 });

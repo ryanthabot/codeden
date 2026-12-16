@@ -16,11 +16,12 @@ import { seg } from "./client";
 import { OpenCodeCommands, type OpenCodeRoute, runCommand, withSkill } from "./commands";
 import { mcpName, openCodeConfig, toPromptBody } from "./config";
 import type { TurnOutcome } from "./errors";
+import { endpointUnavailable } from "./errors";
 import { noticeEvent, type SessionNotice, userMessageEvent } from "./items";
 import { OpenCodeEventMapper } from "./mapper";
 import { OpenCodePolicy } from "./policy";
 import { readProjectConfig } from "./project-config";
-import type { OcEvent } from "./protocol";
+import type { OcEvent, OcEventOf } from "./protocol";
 import { OpenCodeServer } from "./server";
 import { mcpServerNames, OpenCodeModelChoice, openOrResume } from "./session-open";
 
@@ -35,6 +36,14 @@ export interface OpenCodeSessionConfig {
   interruptTimeoutMs?: number;
   startTimeoutMs?: number;
 }
+
+/**
+ * How many of OpenCode's own retries of the same model a turn allows when the provider's
+ * endpoint is unavailable. After them the turn is stopped and failed as
+ * `provider_unavailable`, so CodeDen can move the work to another model or provider instead
+ * of retrying a dead endpoint forever.
+ */
+export const MAX_UPSTREAM_RETRIES = 3;
 
 /**
  * An OpenCode session (§7.2): one private `opencode serve` per CodeDen session, and one
@@ -54,6 +63,8 @@ export class OpenCodeSession implements ProviderSession {
   private stream: AbortController | undefined;
   private closed = false;
   private turnPending = false;
+  /** OpenCode's own retries of the current turn after an endpoint-unavailable error. */
+  private upstreamRetries = { turnId: "", count: 0 };
   /** The model and effort, and a change queued for the next turn. */
   private readonly models: OpenCodeModelChoice;
   /** Worktree and MCP server names for labelling tool calls; names grow once `/api/mcp` answers. */
@@ -382,6 +393,32 @@ export class OpenCodeSession implements ProviderSession {
       return;
     }
     this.mapper.handle(event);
+    if (event.type === "session.retry.scheduled") this.onUpstreamRetry(event);
+  }
+
+  /**
+   * Bound OpenCode's own retries of a dead endpoint: it keeps retrying the same model, so
+   * after `MAX_UPSTREAM_RETRIES` the turn is interrupted and failed as `provider_unavailable`.
+   * The server then moves the work to another model or provider instead of retrying forever.
+   */
+  private onUpstreamRetry(event: OcEventOf<"session.retry.scheduled">): void {
+    if (!endpointUnavailable(event.data.error)) return;
+    const turnId = this.mapper.currentTurnId;
+    if (!turnId) return;
+    if (this.upstreamRetries.turnId !== turnId) this.upstreamRetries = { turnId, count: 0 };
+    this.upstreamRetries.count += 1;
+    if (this.upstreamRetries.count <= MAX_UPSTREAM_RETRIES) return;
+    this.upstreamRetries = { turnId: "", count: 0 };
+    const message = event.data.error.message || "The provider endpoint is unavailable";
+    void this.server?.client
+      .post(`/api/session/${seg(this.sessionId())}/interrupt`)
+      .catch(() => undefined);
+    this.mapper.endTurn({
+      type: "failed",
+      code: "provider_unavailable",
+      kind: "provider_unavailable",
+      message: `${message} (stopped after ${MAX_UPSTREAM_RETRIES} retries of the same model)`,
+    });
   }
 
   /** A warning for the next turn, once per session for a given message. */

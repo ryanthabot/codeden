@@ -15,6 +15,12 @@ import { removeTree } from "./remove-tree";
 export const TOKEN = "d".repeat(64);
 
 /**
+ * Free memory the tests report to the shared turn limit: plenty for any turn, so the suite
+ * doesn't depend on how much memory the machine happens to have free while it runs.
+ */
+export const TEST_AVAILABLE_MEMORY = 64 * 1024 ** 3;
+
+/**
  * The shortest deadline of any server-to-runner command in tests (`runnerRequestTimeoutFloorMs`):
  * on a busy machine the runner can take longer than the product's 5-30 s to stop a session or
  * answer a status. Below the 120 s test timeout, so a command that never answers says so.
@@ -83,6 +89,7 @@ export async function startHarness(
     userHome: home,
     realtimeFlushMs: 10,
     runnerRequestTimeoutFloorMs: RUNNER_REQUEST_TIMEOUT_FLOOR_MS,
+    availableMemory: async () => TEST_AVAILABLE_MEMORY,
     ...extra,
   });
   const api = async (method: string, path: string, body?: unknown) => {
