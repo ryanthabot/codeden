@@ -669,6 +669,28 @@ describe("OpenCode session", () => {
     });
   });
 
+  it("resumes a session through a database that answers busy first", async () => {
+    const a = adapter();
+    const first = await open({}, a);
+    await first.reader.turn("hello");
+    const token = first.session.resumeToken();
+    await first.session.close();
+
+    process.env.FAKE_OPENCODE_MODE = "busy-resume";
+    const resumed = await open({ resumeToken: token, model: "anthropic/claude-opus-5-5" }, a);
+    await resumed.reader.until((e) => e.type === "session.updated" && !!e.resumeToken);
+    expect(resumed.session.resumeToken()).toBe(token);
+    // Each busy answer (read, permissions, model) was retried instead of failing the resume.
+    const resumedPid = logged()
+      .filter((r) => r.kind === "start")
+      .at(-1)?.pid;
+    const resumedRequests = (path: RegExp, method: string) =>
+      requests(path, method).filter((r) => r.pid === resumedPid);
+    expect(resumedRequests(new RegExp(`^/api/session/${token}$`), "GET")).toHaveLength(2);
+    expect(resumedRequests(new RegExp(`^/api/session/${token}$`), "PATCH")).toHaveLength(3);
+    expect(resumedRequests(new RegExp(`^/api/session/${token}/model$`), "POST")).toHaveLength(2);
+  });
+
   it("stops the server on close (stdin closes, the process exits)", async () => {
     const { session, reader } = await open();
     await reader.turn("hello");
