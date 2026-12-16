@@ -6,7 +6,7 @@ import { type OpenCodeClient, OpenCodeHttpError } from "../src/opencode/client";
 import {
   OpenCodeModelChoice,
   openOrResume,
-  SESSION_OPEN_ATTEMPTS,
+  SESSION_CREATE_ATTEMPTS,
 } from "../src/opencode/session-open";
 
 // Issue #61: OpenCode's shared SQLite database is locked while several sessions start, and the
@@ -42,42 +42,6 @@ function stubClient(fail: (attempt: number) => Error | undefined) {
 
 const busy = (message = "Failed to execute statement: database is locked") =>
   new OpenCodeHttpError(500, `POST /api/session: ${message}`, { _tag: "UnknownError", message });
-
-type ResumeCall = "get" | "patch" | "model";
-
-/** A client resuming `ses_1`, where `fail(call, attempt)` decides which request fails. */
-function stubResumeClient(fail: (call: ResumeCall, attempt: number) => Error | undefined) {
-  const attempts: Record<ResumeCall, number> = { get: 0, patch: 0, model: 0 };
-  const attempt = (call: ResumeCall) => {
-    attempts[call] += 1;
-    const error = fail(call, attempts[call]);
-    if (error) throw error;
-  };
-  const client = {
-    baseUrl: "http://127.0.0.1:0",
-    get: async <T>(path: string): Promise<T> => {
-      if (path === "/api/model") return { data: [] } as T;
-      if (path === "/api/model/default") return { data: null } as T;
-      if (path !== "/api/session/ses_1") throw new Error(`unexpected GET ${path}`);
-      attempt("get");
-      return { data: { id: "ses_1" } } as T;
-    },
-    post: async <T>(path: string): Promise<T> => {
-      if (path !== "/api/session/ses_1/model") throw new Error(`unexpected POST ${path}`);
-      attempt("model");
-      return {} as T;
-    },
-    patch: async <T>(path: string): Promise<T> => {
-      if (path !== "/api/session/ses_1") throw new Error(`unexpected PATCH ${path}`);
-      attempt("patch");
-      return {} as T;
-    },
-    delete: async <T>(): Promise<T> => ({}) as T,
-    request: async <T>(): Promise<T> => ({}) as T,
-    subscribe: async (): Promise<void> => {},
-  };
-  return { client: client as unknown as OpenCodeClient, attempts };
-}
 
 function options(client: OpenCodeClient) {
   return {
@@ -118,7 +82,7 @@ describe("OpenCode session creation", () => {
     const error = await opening;
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toMatch(/database was busy/i);
-    expect(calls.create).toBe(SESSION_OPEN_ATTEMPTS);
+    expect(calls.create).toBe(SESSION_CREATE_ATTEMPTS);
   });
 
   it("does not retry a non-storage error", async () => {
@@ -129,31 +93,4 @@ describe("OpenCode session creation", () => {
     await expect(openOrResume(options(client))).rejects.toThrow(/Unauthorized/);
     expect(calls.create).toBe(1);
   });
-});
-
-// Issue #84: resuming an existing session (GET, PATCH permissions, POST model) had no retry,
-// so the same busy database that #61 fixed for creation still failed the session start.
-describe("OpenCode session resume", () => {
-  it.each(["get", "patch", "model"] as const)(
-    "retries %s while the database is busy, then resumes the session",
-    async (failing) => {
-      vi.useFakeTimers();
-      const { client, attempts } = stubResumeClient((call, attempt) =>
-        call === failing && attempt <= 2 ? busy() : undefined,
-      );
-      const opening = openOrResume({
-        ...options(client),
-        resumeId: "ses_1",
-        models: new OpenCodeModelChoice("anthropic/claude-sonnet-4", undefined),
-      }).then(
-        (opened) => ({ opened, error: undefined as unknown }),
-        (error: unknown) => ({ opened: undefined, error }),
-      );
-      await vi.advanceTimersByTimeAsync(10_000);
-      const result = await opening;
-      expect(result.error).toBeUndefined();
-      expect(result.opened).toMatchObject({ id: "ses_1" });
-      expect(attempts[failing]).toBeGreaterThan(1);
-    },
-  );
 });
