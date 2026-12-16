@@ -84,6 +84,21 @@ describe("api routes", () => {
     expect((await call("GET", "/sessions/nope")).status).toBe(404);
   });
 
+  it("answers 404 for the plans of an unknown or deleted group", async () => {
+    const unknown = await call("GET", "/project-groups/nope/plans");
+    expect(unknown.status).toBe(404);
+    expect(unknown.json()).toMatchObject({ error: { code: "project_group_not_found" } });
+
+    const { group } = (
+      await call("POST", "/project-groups", { name: "Client work", projectIds: [] })
+    ).json() as { group: { id: string } };
+    expect((await call("GET", `/project-groups/${group.id}/plans`)).status).toBe(200);
+    await call("DELETE", `/project-groups/${group.id}`);
+    const deleted = await call("GET", `/project-groups/${group.id}/plans`);
+    expect(deleted.status).toBe(404);
+    expect(deleted.json()).toMatchObject({ error: { code: "project_group_not_found" } });
+  });
+
   it("serves the control page's daily summary", async () => {
     const res = await call("GET", "/control/summary");
     expect(res.status).toBe(200);
