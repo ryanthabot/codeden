@@ -401,7 +401,11 @@ export class RoleSessions {
       const plan = existing && this.retirement(existing);
       if (existing && !plan) {
         const recovered = await this.recover(existing);
-        return recovered ?? existing;
+        if (recovered) return recovered;
+        // Another caller may have replaced the role while it recovered: start over from the
+        // role's session now (or create one), never use the one it retired.
+        if (this.find(role, projectId)?.id !== existing.id) continue;
+        return existing;
       }
       const session = await this.exclusive(key, () =>
         this.replace(existing, role, projectId, true, plan ?? MOVED),
@@ -421,10 +425,11 @@ export class RoleSessions {
     if (!recover || session.status !== "failed") return undefined;
     if (this.deps.repo.turnCount(session.id) > 0) return undefined;
     const recovered = await recover(session);
-    if (recovered) return recovered;
-    // Another caller may have moved or replaced it while this one decided.
+    // Another caller may have moved or replaced it while this one decided: the role's session
+    // now is the one to use, and a recovery never hands back one that was retired meanwhile.
     const current = this.find(session.role as OrchestrationRole, session.projectId);
-    return current && current.id !== session.id ? current : undefined;
+    if (current && current.id !== session.id) return current;
+    return recovered?.archivedAt ? undefined : recovered;
   }
 
   /**
