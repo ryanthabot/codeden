@@ -61,6 +61,8 @@ export interface RoleLimitSwitchDeps {
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
+  /** How long a switch may hold a failed turn before it releases it (default `SWITCH_TIMEOUT_MS`). */
+  switchTimeoutMs?: number;
   log?: (message: string) => void;
 }
 
@@ -73,6 +75,13 @@ const EMPTY_META = {
   forced: null,
   queuedBehind: [],
 };
+
+/**
+ * How long a switch may hold a failed turn before it lets the automatic retry go on. The
+ * switch's own steps (a provider readiness check, a model update) take seconds; a hung one
+ * must not hold the turn, or every switch after it, forever.
+ */
+export const SWITCH_TIMEOUT_MS = 2 * 60_000;
 
 /** The inbox item about a role's provider switch: one per role, replaced by its next switch. */
 export function switchInboxId(role: Session["role"], projectId: string | null): string {
@@ -118,10 +127,12 @@ export class RoleLimitSwitch {
   private work: Promise<void> = Promise.resolve();
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
+  private readonly switchTimeoutMs: number;
 
   constructor(private readonly deps: RoleLimitSwitchDeps) {
     this.setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = deps.clearTimer ?? ((handle) => clearTimeout(handle as NodeJS.Timeout));
+    this.switchTimeoutMs = deps.switchTimeoutMs ?? SWITCH_TIMEOUT_MS;
   }
 
   /** A message is on its way to a role session (before the digest is added to it). */
@@ -155,11 +166,7 @@ export class RoleLimitSwitch {
         // switch is still deciding (a reset already past makes its timer due at once).
         this.deps.continuations?.hold(session.id, event.turnId);
         this.work = this.work
-          .then(async () => {
-            const taken = await this.switch(session.id);
-            if (taken) this.deps.continuations?.takenOver(session.id, event.turnId);
-            else this.deps.continuations?.release(session.id, event.turnId);
-          })
+          .then(() => this.run(session.id, event.turnId))
           .catch((error) => {
             this.deps.continuations?.release(session.id, event.turnId);
             this.deps.log?.(`provider switch: ${errorMessage(error)}`);
@@ -239,8 +246,48 @@ export class RoleLimitSwitch {
     return list.filter((t, i) => list.findIndex((x) => sameTarget(x, t)) === i);
   }
 
+  /**
+   * One failed turn's switch, bounded: when it takes too long (a hung readiness check, a stuck
+   * runner request) the turn goes back to the automatic retry and the switch is abandoned, so
+   * it neither continues the turn later nor holds the switches after it. The hold ends exactly
+   * once: `takenOver` when the switch continued the turn, `release` otherwise.
+   */
+  private async run(sessionId: string, turnId: string): Promise<void> {
+    const state = { abandoned: false };
+    let timer: unknown;
+    const timeout = new Promise<"timeout">((resolve) => {
+      timer = this.setTimer(() => {
+        state.abandoned = true;
+        resolve("timeout");
+      }, this.switchTimeoutMs);
+    });
+    try {
+      const outcome = await Promise.race([
+        this.switch(sessionId, () => !state.abandoned).then((taken): "taken" | "released" =>
+          taken ? "taken" : "released",
+        ),
+        timeout,
+      ]);
+      if (outcome === "taken") {
+        this.deps.continuations?.takenOver(sessionId, turnId);
+        return;
+      }
+      if (outcome === "timeout") {
+        this.deps.log?.(
+          `provider switch: no answer for session ${sessionId} in time; the automatic retry takes the turn`,
+        );
+      }
+      this.deps.continuations?.release(sessionId, turnId);
+    } catch (error) {
+      this.deps.continuations?.release(sessionId, turnId);
+      this.deps.log?.(`provider switch: ${errorMessage(error)}`);
+    } finally {
+      this.clearTimer(timer);
+    }
+  }
+
   /** Move the session on, and say whether it continued the failed turn itself. */
-  private async switch(sessionId: string): Promise<boolean> {
+  private async switch(sessionId: string, alive: () => boolean): Promise<boolean> {
     const found = this.deps.repo.find(sessionId);
     const session = found?.session;
     const hit = this.hits.get(sessionId);
@@ -252,11 +299,14 @@ export class RoleLimitSwitch {
     this.noticeRemoved(session, hit.at);
     const providers = this.deps.runner.providers();
     const role = session.role !== "agent";
+    const ready = await this.readyProviders();
+    // The switch timed out while the readiness check hung: the automatic retry has the turn.
+    if (!alive()) return false;
     const next = pickTarget({
       preferred: this.preferred(session),
       // An agent session stays on its provider: another one is a handoff, not a switch.
       providers: role ? providers : providers.filter((p) => p.id === session.provider),
-      ready: await this.readyProviders(),
+      ready,
       limited: fallback.limited,
       now,
       readOnly: role,
@@ -264,7 +314,7 @@ export class RoleLimitSwitch {
       exclude: current,
     });
     if (!next) {
-      if (role) this.allLimited(session, current, fallback, hit);
+      if (role && alive()) this.allLimited(session, current, fallback, hit);
       return false;
     }
     const effort = effortFor(
@@ -274,7 +324,11 @@ export class RoleLimitSwitch {
     );
     const first = this.lastSent.get(sessionId);
     if (next.provider === session.provider) {
+      if (!alive()) return false;
       await this.deps.sessions.update(session.id, { model: next.model, effort });
+      // The timeout may have fired during the update: the model moved, but the message now
+      // belongs to the automatic retry.
+      if (!alive()) return false;
       this.deps.repo.setStartMeta(session.id, (meta) => ({
         ...(meta ?? EMPTY_META),
         fallback,
@@ -300,18 +354,15 @@ export class RoleLimitSwitch {
         ]);
       return true;
     }
-    try {
-      const created = await this.deps.roles.fallBack(session, {
-        provider: next.provider,
-        model: next.model,
-        effort,
-        fallback,
-        first,
-      });
-      if (created) this.lastSent.delete(sessionId);
-    } finally {
-      this.hits.delete(sessionId);
-    }
+    if (!alive()) return false;
+    const created = await this.deps.roles.fallBack(session, {
+      provider: next.provider,
+      model: next.model,
+      effort,
+      fallback,
+      first,
+    });
+    if (created) this.lastSent.delete(sessionId);
     return true;
   }
 

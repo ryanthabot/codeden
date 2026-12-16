@@ -32,15 +32,26 @@ const session = (over: Partial<Session> = {}): Session =>
     ...over,
   }) as Session;
 
-function env(opts: { providers?: ProviderInfo[]; settings?: string[]; clock?: () => number }) {
+function env(opts: {
+  providers?: ProviderInfo[];
+  settings?: string[];
+  clock?: () => number;
+  ready?: () => Promise<string[]>;
+  continuations?: {
+    hold: (sessionId: string, turnId: string) => void;
+    takenOver: (sessionId: string, turnId: string) => void;
+    release: (sessionId: string, turnId: string) => void;
+  };
+}) {
   let current = session();
   let meta: StoredStartMeta | null = null;
   const appended: unknown[] = [];
   const inbox: unknown[] = [];
   const updates: { id: string; req: unknown }[] = [];
   const queued: unknown[] = [];
-  const timers: { fn: () => void; ms: number }[] = [];
+  const timers = new Map<number, { fn: () => void; ms: number }>();
   const cleared: unknown[] = [];
+  let timerId = 0;
   const fallBack = vi.fn(async () => undefined);
   const switcher = new RoleLimitSwitch({
     store: { append: (events: unknown[]) => void appended.push(...events) } as never,
@@ -77,14 +88,19 @@ function env(opts: { providers?: ProviderInfo[]; settings?: string[]; clock?: ()
       },
       adoptQueued: (id: string, messages: unknown) => void queued.push({ id, messages }),
     } as never,
-    ready: async () => ["opencode"],
+    ...(opts.continuations && { continuations: opts.continuations }),
+    ready: opts.ready ?? (async () => ["opencode"]),
     timezone: () => "UTC",
     now: opts.clock ?? (() => now),
     setTimer: (fn, ms) => {
-      timers.push({ fn, ms });
-      return timers.length - 1;
+      const id = timerId++;
+      timers.set(id, { fn, ms });
+      return id;
     },
-    clearTimer: (handle: unknown) => void cleared.push(handle),
+    clearTimer: (handle: unknown) => {
+      cleared.push(handle);
+      timers.delete(handle as number);
+    },
   });
   return {
     switcher,
@@ -154,12 +170,12 @@ describe("RoleLimitSwitch", () => {
     // b fails as well: every model is limited, so it waits.
     e.switcher.onEvents([failed(later(120_000))]);
     await e.switcher.idle();
-    expect(e.timers.length).toBe(1);
-    expect(e.timers[0]?.ms).toBe(60_000);
+    expect(e.timers.size).toBe(1);
+    expect([...e.timers.values()][0]?.ms).toBe(60_000);
     // At a's reset, a is tried again and the message sent there.
     clock = now + 60_001;
     const before = e.queued.length;
-    e.timers[0]?.fn();
+    [...e.timers.values()][0]?.fn();
     await settle();
     expect(e.updates.at(-1)).toEqual({ id: "s1", req: { model: "a", effort: null } });
     expect(e.queued.length).toBe(before + 1);
@@ -173,7 +189,7 @@ describe("RoleLimitSwitch", () => {
     // b fails as well: every model is limited, so the message waits for the earliest reset.
     e.switcher.onEvents([failed(later(120_000))]);
     await e.switcher.idle();
-    expect(e.timers.length).toBe(1);
+    expect(e.timers.size).toBe(1);
     e.switcher.onEvents([
       {
         type: "session.updated",
@@ -181,6 +197,55 @@ describe("RoleLimitSwitch", () => {
         payload: { session: session({ status: "stopped" }) },
       } as unknown as RawEventEnvelope,
     ]);
-    expect(e.cleared).toEqual([0]);
+    expect(e.timers.size).toBe(0);
+  });
+
+  it("lets the automatic retry go on when the readiness check hangs", async () => {
+    const released: string[] = [];
+    const takenOver: string[] = [];
+    let checks = 0;
+    const e = env({
+      // The first readiness check hangs; a later switch gets an answer.
+      ready: () =>
+        ++checks === 1 ? new Promise<string[]>(() => {}) : Promise.resolve(["opencode"]),
+      continuations: {
+        hold: () => {},
+        takenOver: (id, turn) => void takenOver.push(`${id}:${turn}`),
+        release: (id, turn) => void released.push(`${id}:${turn}`),
+      },
+    });
+    e.switcher.onEvents([failed()]);
+    await settle();
+    // The switch is held on the readiness check: its timeout is the only timer.
+    expect(e.timers.size).toBe(1);
+    [...e.timers.values()][0]?.fn();
+    await e.switcher.idle();
+    expect(takenOver).toEqual([]);
+    expect(released).toEqual(["s1:u1"]);
+    // The next failure is not queued behind the hung switch.
+    e.switcher.onEvents([failed()]);
+    await e.switcher.idle();
+    expect(e.updates.length).toBe(1);
+  });
+
+  it("does not continue the turn when the switch finishes after its timeout", async () => {
+    let answer: (ids: string[]) => void = () => {};
+    const release = vi.fn();
+    const e = env({
+      ready: () => new Promise<string[]>((resolve) => (answer = resolve)),
+      continuations: { hold: () => {}, takenOver: () => {}, release },
+    });
+    e.switcher.sending(session(), input, "user");
+    e.switcher.onEvents([failed()]);
+    await settle();
+    expect(e.timers.size).toBe(1);
+    [...e.timers.values()][0]?.fn();
+    await e.switcher.idle();
+    // The readiness check answers late: the abandoned switch must not move the session.
+    answer(["opencode"]);
+    await settle();
+    expect(e.updates).toEqual([]);
+    expect(e.queued).toEqual([]);
+    expect(release).toHaveBeenCalledTimes(1);
   });
 });
