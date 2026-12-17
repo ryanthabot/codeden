@@ -209,6 +209,7 @@ describe("the reset retry keeps the fallback state (issue #203)", () => {
       homeModel: "a",
       until: later(120_000),
       limited: { "opencode::a": later(120_000), "opencode::b": later(60_000) },
+      cause: "usage_limit",
     });
 
     // Once home's reset has passed, the role's next use retires the fallback and goes home.
