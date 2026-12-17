@@ -126,6 +126,24 @@ describe("git settings that name a command", () => {
     expect(action("git ls-remote origin")).toBeNull();
   });
 
+  it("judges an ext:: URL set as a remote URL via -c or GIT_CONFIG_*", () => {
+    // #290: the ext:: URL is the value of a config key, not a rest arg.
+    expect(action("git -c remote.origin.url='ext::rm -rf /other' fetch")).toBe("outside_worktree");
+    expect(action("git -c remote.origin.url='ext::rm -rf /other' ls-remote")).toBe(
+      "outside_worktree",
+    );
+    expect(
+      action(
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.url GIT_CONFIG_VALUE_0='ext::rm -rf /other' git fetch",
+      ),
+    ).toBe("outside_worktree");
+    expect(action("GIT_CONFIG_PARAMETERS='remote.origin.url=ext::rm -rf /other' git fetch")).toBe(
+      "outside_worktree",
+    );
+    // A safe ext:: command stays safe when set through config.
+    expect(action("git -c remote.origin.url='ext::cat README.md' fetch")).toBeNull();
+  });
+
   it("judges GIT_SSH like GIT_SSH_COMMAND", () => {
     expect(action("GIT_SSH='rm -rf /other' git ls-remote ssh://h/r")).toBe("outside_worktree");
     expect(action("GIT_SSH_COMMAND='rm -rf /other' git fetch")).toBe("outside_worktree");
