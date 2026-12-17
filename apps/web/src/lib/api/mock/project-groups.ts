@@ -144,7 +144,8 @@ export function mockProjectGroupApi(
     },
 
     async getProjectGroupPlans(groupId) {
-      find(groupId);
+      // Like the server: an unknown or deleted group yields an empty list rather than a 404,
+      // so callers can't distinguish "no plans" from "no such group" on this endpoint.
       const plans = world.snapshot.crossProjectPlans
         .filter((p) => p.groupId === groupId)
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
