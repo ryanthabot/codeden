@@ -102,6 +102,14 @@ function gitScripts(cmd: SimpleCommand, args: string[]): InlineScript[] {
   for (const assign of unwrap(cmd.words).assigns) {
     const value = GIT_ENV.exec(assign)?.[1];
     if (value) out.push(line(value, expands(cmd, assign)));
+    // A config value set through the environment can name an ext:: URL (GIT_CONFIG_VALUE_n is the
+    // value itself; GIT_CONFIG_PARAMETERS carries name=value pairs).
+    const config = /^GIT_CONFIG_(?:VALUE_\d+|PARAMETERS)=(.+)$/s.exec(assign)?.[1];
+    if (config) {
+      const ext =
+        EXT_URL.exec(config)?.[1] ?? /[=\s]ext::(.+)$/s.exec(config)?.[1]?.replace(/['"]$/, "");
+      if (ext) out.push(line(ext, expands(cmd, assign)));
+    }
   }
   /** Plain `-c alias.<name>=<git command>` settings: git expands them into another git command. */
   const aliases = new Map<string, string>();
@@ -115,6 +123,12 @@ function gitScripts(cmd: SimpleCommand, args: string[]): InlineScript[] {
     const value = attached ?? args[i] ?? "";
     const runs = option.startsWith("-c") ? GIT_RUNS.exec(value) : null;
     if (runs) out.push(line(runs[1] as string, expands(cmd, value)));
+    if (option.startsWith("-c")) {
+      // An ext:: URL can be smuggled as the value of any config key (e.g. remote.origin.url).
+      const configValue = value.slice(value.indexOf("=") + 1);
+      const ext = value.includes("=") ? EXT_URL.exec(configValue)?.[1] : undefined;
+      if (ext) out.push(line(ext, expands(cmd, value)));
+    }
     const alias = /^alias\.([\w.-]+)=(.+)$/s.exec(value);
     if (alias && !(alias[2] as string).startsWith("!"))
       aliases.set((alias[1] as string).toLowerCase(), alias[2] as string);
