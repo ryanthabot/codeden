@@ -79,7 +79,7 @@ import { reportReproduction, submitAnalysis } from "./pipeline";
 import { localDay } from "./policy";
 import { assertNoMergedPr } from "./pr-gone";
 import { ProviderBackoffStore } from "./provider-backoffs";
-import { revertsOnResume } from "./revert";
+import { settleRegressionsOnResume } from "./revert";
 import { buildScorecard } from "./scorecard";
 import { runScoutNow } from "./scout";
 import { fileIssue, planRound, reportFindings } from "./scout-reports";
@@ -499,8 +499,9 @@ export class FactoryService {
   resume(projectId: string): Promise<FactoryLoop> {
     const next = this.serialize(projectId, "resume", () => {
       const loop = this.data.loopOrNew(projectId, this.ctx.now());
-      // Work whose revert merged goes back to its builder, also when CI never said green.
-      revertsOnResume(this.ctx, projectId);
+      // Work whose revert merged goes back to its builder (also when CI never said green), and
+      // a regression whose revert never merged stops holding an inbox item.
+      settleRegressionsOnResume(this.ctx, projectId);
       return this.data.saveLoop({
         ...loop,
         state: "idle",
