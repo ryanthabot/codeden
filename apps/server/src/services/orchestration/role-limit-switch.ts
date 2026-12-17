@@ -241,6 +241,13 @@ export class RoleLimitSwitch {
   rearm(): void {
     const now = this.deps.now?.() ?? Date.now();
     for (const { session, wait } of this.deps.repo.limitWaits()) {
+      // An archived session never runs again, so a wait kept on it by an older build (archiving
+      // did not drop it then) is stale: drop it now, or a later restore would arm it again for
+      // a reset long past.
+      if (session.archivedAt) {
+        this.clearWait(session.id);
+        continue;
+      }
       const at = Date.parse(wait.at);
       // A wait from an earlier build may miss the state it acts on; the saved fallback covers
       // it. Without either, its message goes back to the queue rather than being lost.

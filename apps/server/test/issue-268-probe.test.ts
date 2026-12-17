@@ -177,4 +177,34 @@ describe("issue #268: a limit wait on an archived session", () => {
     expect(adopted.length).toBe(sent);
     expect(repo.find(pm.id)?.startMeta?.limitWait ?? null).toBeNull();
   });
+
+  it("does not re-arm a wait persisted before the fix on an archived session (#289)", async () => {
+    const before = switcher();
+    await allLimited(before);
+    const wait = repo.find(pm.id)?.startMeta?.limitWait;
+    expect(wait).toBeTruthy();
+    const sent = adopted.length;
+    before.dispose();
+    // A row written by a build before #282: the session was archived with its wait still kept.
+    repo.update(pm.id, (s) => ({ ...s, archivedAt: later(0) }));
+    repo.setStartMeta(pm.id, (meta) => ({ ...(meta ?? emptyMeta), limitWait: wait ?? null }));
+
+    // The server starts again (the upgrade) while the session is still archived: the legacy
+    // wait must be dropped then, not kept for a restore to bring back.
+    const upgraded = switcher();
+    upgraded.rearm();
+    upgraded.dispose();
+
+    // An abandoned role switch restores the session, and the next start must not arm the wait.
+    repo.update(pm.id, (s) => ({ ...s, archivedAt: null }));
+    const after = switcher();
+    after.rearm();
+    clock = now + 60_001;
+    for (const fire of [...timers.values()]) fire();
+    await settle();
+    await settle();
+
+    expect(adopted.length).toBe(sent);
+    expect(repo.find(pm.id)?.startMeta?.limitWait ?? null).toBeNull();
+  });
 });
