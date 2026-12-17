@@ -22,9 +22,10 @@ export interface RoleFallback {
   /** The model it ran there; null or absent: that provider's default. */
   homeModel?: string | null;
   /**
-   * When the role may go back to `home`: the reset of the limit that moved it away or, for an
-   * unavailable endpoint (`cause`), the end of its skip. Null: no time known, so the role stays
-   * on the fallback until its provider setting is changed.
+   * When the role may go back to `home`: the reset of the limit that moved it away, the end of
+   * an unavailable endpoint's skip (`cause`), or a probe after a failed start (the provider
+   * may be fixed in a minute). Null: no time known, so the role stays on the fallback until
+   * its provider setting is changed.
    */
   until: string | null;
   /**
@@ -73,6 +74,13 @@ export interface ModelTarget {
 export const LIMIT_RESET_MARGIN_MS = 60_000;
 /** A limit without a reset time keeps its provider out of the fallbacks for this long. */
 const UNKNOWN_RESET_MS = 60 * 60_000;
+/**
+ * How long a role stays on a fallback after its home provider failed to start it, before
+ * trying home again on its next use. A failed start is no usage limit (the provider may work
+ * again in a minute), but it is not tried on every use either: the same half hour the factory
+ * gives a provider that failed to start.
+ */
+export const FAILED_START_RETRY_MS = 30 * 60_000;
 
 /**
  * The key a target is tracked by: provider and model together, so `opencode/x` and

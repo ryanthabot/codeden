@@ -25,6 +25,7 @@ import type { SessionService } from "../sessions/session-service";
 import {
   afterLimit,
   earliestLimit,
+  FAILED_START_RETRY_MS,
   type ModelTarget,
   pickTarget,
   type RoleFallback,
@@ -828,8 +829,15 @@ export class RoleLimitSwitch {
     const current: ModelTarget = { provider: session.provider, model: session.model };
     const earlier = this.deps.repo.find(session.id)?.startMeta?.fallback ?? null;
     // The provider that could not start it is skipped as one at its limit would be, so the
-    // next use doesn't land on it again.
-    const fallback = afterLimit(earlier, current, null, now);
+    // next use doesn't land on it again. Unlike a limit with no reset time, a failed start gets
+    // a probe time: the role's next use after it goes back to try home again (RoleSessions
+    // retirement), since a provider that couldn't start may be fixed in a minute. It is the
+    // provider's problem, not a usage limit, so the move-back notice says the provider is
+    // available again.
+    const failed = afterLimit(earlier, current, null, now, "provider_unavailable");
+    const fallback: RoleFallback = failed.until
+      ? failed
+      : { ...failed, until: new Date(now + FAILED_START_RETRY_MS).toISOString() };
     const providers = this.deps.runner.providers();
     const ready = await this.readyProviders();
     const preferred = this.preferred(session);
