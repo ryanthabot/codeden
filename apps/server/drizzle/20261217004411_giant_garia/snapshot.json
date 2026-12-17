@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "183e80dd-f6c1-44d0-917c-7905a1fdd042",
+  "id": "cd4d2ddb-272b-425a-bd17-447275bb3b7d",
   "prevIds": [
-    "6a9f77b9-f882-45d8-9258-7c962ad26c1a"
+    "7991c084-1568-4a9a-8849-1e91ab355f55"
   ],
   "ddl": [
     {
@@ -120,6 +120,10 @@
     },
     {
       "name": "project_groups",
+      "entityType": "tables"
+    },
+    {
+      "name": "send_onces",
       "entityType": "tables"
     },
     {
@@ -3143,6 +3147,36 @@
       "entityType": "columns"
     },
     {
+      "table": "send_onces",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "send_onces",
+      "name": "record",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "send_onces",
+      "name": "sent_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "runners",
       "name": "id",
       "type": "text",
@@ -4091,6 +4125,20 @@
       "entityType": "indexes"
     },
     {
+      "table": "send_onces",
+      "name": "send_onces_sent",
+      "columns": [
+        {
+          "value": "sent_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
       "table": "runners",
       "name": "runners_runner_id",
       "columns": [
@@ -4437,6 +4485,15 @@
     {
       "table": "project_groups",
       "name": "project_groups_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "send_onces",
+      "name": "send_onces_pk",
       "columns": [
         "id"
       ],

@@ -101,6 +101,7 @@ describe("a recorded factory decision (#255)", () => {
       decision: `Rotated it and updated the config: ${SECRET}`,
       reasoning: `The failing run printed Authorization: Bearer ${SECRET}`,
       needsHuman: true,
+      options: [],
     });
 
     const decision = env.inbox.find(inboxItemId);
@@ -130,6 +131,7 @@ describe("a recorded factory decision (#255)", () => {
       decision: "Migrate first",
       reasoning: "The vision names the new stack",
       needsHuman: false,
+      options: [],
     });
     expect(env.inbox.find(plain.inboxItemId)?.body).toContain("Migrate first");
   });

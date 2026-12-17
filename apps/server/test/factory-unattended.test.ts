@@ -358,6 +358,7 @@ describe("decision inbox items", () => {
         decision: "Migrate first",
         reasoning: "The vision asks for the new stack",
         needsHuman: false,
+        options: [],
       },
     );
     expect(env.inbox.get(inboxItemId).status).toBe("open");
@@ -384,6 +385,7 @@ describe("decision inbox items", () => {
         decision: "The old one",
         reasoning: "Smaller change",
         needsHuman: false,
+        options: [],
       },
     );
     env.clock.offsetMs += 24 * 60 * 60_000;
@@ -432,6 +434,7 @@ describe("decision inbox items", () => {
         decision: "Migrate first",
         reasoning: "The vision asks for the new stack",
         needsHuman: false,
+        options: [],
       },
     );
     // A busy factory keeps many newer items: the capped list only sees the newest ones.
@@ -460,6 +463,7 @@ describe("decision inbox items", () => {
         decision: "Skipped the deploy",
         reasoning: "It is irreversible outside the code",
         needsHuman: true,
+        options: [],
       },
     );
     fillInbox(env, 1000, Date.now());
@@ -480,6 +484,7 @@ describe("decision inbox items", () => {
         decision: "Skipped the deploy",
         reasoning: "It is irreversible outside the code",
         needsHuman: true,
+        options: [],
       },
     );
     const digest = await env.factory.digestNow(env.project.id);
