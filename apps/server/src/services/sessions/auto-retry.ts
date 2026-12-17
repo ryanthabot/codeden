@@ -16,14 +16,13 @@ import type { TurnRecord } from "../../events/reducer/types";
 import type { EventStore } from "../../events/store";
 import { errorMessage } from "../errors";
 import type { InboxService } from "../inbox-service";
+import { armChunkedTimer, type ChunkedTimer, cancelChunkedTimer } from "../max-timer";
 import type { SessionRepo } from "./repo";
 
 /** Waits before the 1st, 2nd and 3rd automatic retry after a transient failure. */
 export const RETRY_DELAYS_MS: readonly number[] = [20_000, 90_000, 5 * 60_000];
 /** How long after a usage limit resets the session is continued. */
 export const USAGE_LIMIT_MARGIN_MS = 60_000;
-/** Longest single timer (setTimeout's limit); longer waits re-arm. */
-const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** What to do about a session's failed root turn. */
 export type RetryDecision =
@@ -147,7 +146,7 @@ export interface AutoRetryDeps {
  * again. Orchestrator and PM sessions are never retried here.
  */
 export class AutoRetry implements ContinuationOwner {
-  private readonly timers = new Map<string, { turnId: string; timer: NodeJS.Timeout }>();
+  private readonly timers = new Map<string, { turnId: string; timer: ChunkedTimer }>();
   /**
    * A provider switch deciding a failed turn, by session: the automatic retry waits for it.
    * `retried` remembers that a retry notice was already in the transcript when the switch took
@@ -204,7 +203,8 @@ export class AutoRetry implements ContinuationOwner {
     this.stopped = true;
     this.unsubscribe?.();
     this.switches.clear();
-    for (const { timer } of this.timers.values()) clearTimeout(timer);
+    for (const { timer } of this.timers.values())
+      cancelChunkedTimer(timer, (h) => clearTimeout(h as NodeJS.Timeout));
     this.timers.clear();
   }
 
@@ -269,7 +269,7 @@ export class AutoRetry implements ContinuationOwner {
 
   private schedule(sessionId: string, plan: Extract<RetryDecision, { action: "retry" }>): void {
     const existing = this.timers.get(sessionId);
-    if (existing) clearTimeout(existing.timer);
+    if (existing) cancelChunkedTimer(existing.timer, (h) => clearTimeout(h as NodeJS.Timeout));
     const wait = Math.max(0, plan.at - this.now());
     const max = (this.deps.delaysMs ?? RETRY_DELAYS_MS).length;
     this.notice(sessionId, plan.turn, {
@@ -279,11 +279,17 @@ export class AutoRetry implements ContinuationOwner {
           : `Retrying automatically ${inAbout(wait)} (attempt ${plan.attempt} of ${max}).`,
       data: { attempt: plan.attempt, maxAttempts: max, retryAt: new Date(plan.at).toISOString() },
     });
-    const timer = setTimeout(
-      () => void this.fire(sessionId, plan.turn.id),
-      Math.min(wait, MAX_TIMER_MS),
-    );
-    timer.unref?.();
+    const timer = armChunkedTimer({
+      at: plan.at,
+      now: () => this.now(),
+      setTimer: (fn, ms) => {
+        const t = setTimeout(fn, ms);
+        t.unref?.();
+        return t;
+      },
+      clearTimer: (h) => clearTimeout(h as NodeJS.Timeout),
+      onDue: () => void this.fire(sessionId, plan.turn.id),
+    });
     this.timers.set(sessionId, { turnId: plan.turn.id, timer });
   }
 
@@ -299,8 +305,6 @@ export class AutoRetry implements ContinuationOwner {
     }
     if (decision.action === "give_up") return this.giveUp(sessionId, decision);
     if (decision.action !== "retry" || decision.turn.id !== turnId) return;
-    // A very long wait (a weekly limit) re-arms until it is due.
-    if (decision.at > this.now()) return this.schedule(sessionId, decision);
     this.deps.log?.(`auto-retry: continuing session ${sessionId} (attempt ${decision.attempt})`);
     try {
       const text = continueMessage(decision.error);
@@ -313,9 +317,7 @@ export class AutoRetry implements ContinuationOwner {
 
   /** Fail the session the usual way, with the `run_failed` item the reducer would have raised. */
   private giveUp(sessionId: string, decision: Extract<RetryDecision, { action: "give_up" }>): void {
-    const pending = this.timers.get(sessionId);
-    if (pending) clearTimeout(pending.timer);
-    this.timers.delete(sessionId);
+    this.dropTimer(sessionId);
     if (decision.exhausted) {
       this.notice(sessionId, decision.turn, {
         message: `Stopped retrying after ${decision.attempt - 1} automatic ${decision.attempt === 2 ? "retry" : "retries"}.`,
@@ -354,7 +356,7 @@ export class AutoRetry implements ContinuationOwner {
   private dropTimer(sessionId: string): void {
     const pending = this.timers.get(sessionId);
     if (!pending) return;
-    clearTimeout(pending.timer);
+    cancelChunkedTimer(pending.timer, (h) => clearTimeout(h as NodeJS.Timeout));
     this.timers.delete(sessionId);
   }
 
