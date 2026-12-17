@@ -206,7 +206,7 @@ export function revertLanded(
  * after a regression, whether a landing revert (`revertLanded`) or a person (`resumeWhenGreen`)
  * resumed it.
  */
-function settleRegressions(ctx: FactoryContext, project: Project, green: string): void {
+export function settleRegressions(ctx: FactoryContext, project: Project, green: string): void {
   revertsOnResume(ctx, project.id);
   const reverts = ctx.store.items(project.id).filter((i) => i.source === "revert");
   for (const original of ctx.store.items(project.id, ["reverted"])) {
@@ -232,22 +232,12 @@ function settleRegressions(ctx: FactoryContext, project: Project, green: string)
  * keeps its item: its landing (or failure) settles it later.
  */
 export function settleRegressionsOnResume(ctx: FactoryContext, projectId: string): void {
-  revertsOnResume(ctx, projectId);
-  if (liveReverts(ctx, projectId).length > 0) return;
-  const reverts = ctx.store.items(projectId).filter((i) => i.source === "revert");
-  for (const original of ctx.store.items(projectId, ["reverted"])) {
-    const inbox = ctx.inbox.find(regressionInboxId(original.id));
-    if (inbox?.status !== "open") continue;
-    if (reverts.some((r) => r.revertOf === original.id && revertMerged(r))) {
-      ctx.inbox.close(inbox, "resolved", { note: "the loop was resumed" });
-      continue;
-    }
-    ctx.inbox.close(inbox, "resolved", { note: "the loop was resumed; the revert didn't merge" });
-    ctx.store.updateItem(original.id, (i) => ({
-      ...i,
-      note: "Its revert didn't merge, and the loop was resumed: its merge stands",
-    }));
+  if (liveReverts(ctx, projectId).length > 0) {
+    revertsOnResume(ctx, projectId);
+    return;
   }
+  const project = ctx.projects.get(projectId);
+  settleRegressions(ctx, project, "the loop was resumed");
 }
 
 /**
