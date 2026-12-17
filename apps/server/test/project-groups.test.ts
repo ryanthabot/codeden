@@ -293,4 +293,22 @@ describe("project groups", () => {
     expect(plan.parts[2]?.error).toBe("Workspace limit reached");
     expect(plan.parts[3]?.sessionId).toBeTruthy();
   });
+
+  it("matches the mock contract for an unknown group (404 on get/update/delete/plan, empty plans)", async () => {
+    const env = createEnv();
+    const missing = "g-does-not-exist";
+    const notFound = { status: 404, code: "project_group_not_found" };
+
+    expect(() => env.groups.get(missing)).toThrow(expect.objectContaining(notFound));
+    expect(() => env.groups.update(missing, { name: "Renamed" })).toThrow(
+      expect.objectContaining(notFound),
+    );
+    expect(() => env.groups.delete(missing)).toThrow(expect.objectContaining(notFound));
+    await expect(env.groups.plan(missing, { brief: "Do the thing" })).rejects.toMatchObject(
+      notFound,
+    );
+
+    // Like the mock: plans for an unknown group are an empty list (not a 404).
+    expect(env.groups.plans(missing)).toEqual([]);
+  });
 });
