@@ -251,6 +251,36 @@ export function settleRegressionsOnResume(ctx: FactoryContext, projectId: string
 }
 
 /**
+ * A regression's inbox item left open once its revert stopped without merging: a person resumed
+ * the loop while the revert was still on its way, so the resume kept its item, and then closed
+ * the revert PR. With no revert on its way for it and no regression pausing the loop, nothing
+ * waits on it any more, so it is resolved saying the revert didn't merge - the merge stands. A
+ * loop still paused by a regression keeps its items: a green default branch or a resume settles
+ * them (`resumeWhenGreen`, `settleRegressionsOnResume`).
+ */
+export function settleLingeringRegressions(
+  ctx: FactoryContext,
+  project: Project,
+  loop: FactoryLoop,
+): void {
+  const branch = baseBranchOf(project);
+  if (loop.state === "paused" && isRegressionPause(loop.pausedReason, branch)) return;
+  const live = liveReverts(ctx, project.id);
+  const reverts = ctx.store.items(project.id).filter((i) => i.source === "revert");
+  for (const original of ctx.store.items(project.id, ["reverted"])) {
+    const inbox = ctx.inbox.find(regressionInboxId(original.id));
+    if (inbox?.status !== "open") continue;
+    if (live.some((r) => r.revertOf === original.id)) continue;
+    if (reverts.some((r) => r.revertOf === original.id && revertMerged(r))) continue;
+    ctx.inbox.close(inbox, "resolved", { note: "the revert didn't merge; the merge stands" });
+    ctx.store.updateItem(original.id, (i) => ({
+      ...i,
+      note: "Its revert didn't merge, and the loop isn't waiting on it: its merge stands",
+    }));
+  }
+}
+
+/**
  * The loop resumed (a person judged the default branch themselves, or a revert landed): a merged
  * revert whose CI on it never reported is no longer watched, and work whose revert merged (green,
  * red or never verified) goes back to its builder as a revise round, as when CI turned green: once

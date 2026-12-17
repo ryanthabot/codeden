@@ -24,7 +24,7 @@ import { openPrFiles, scheduleOrder } from "./overlap";
 import { budgetExceeded, DUE_SOON_HOURS, localDay, mayBuild, queueOrder } from "./policy";
 import { closeReplacedPrs } from "./rebuild";
 import { recoverInfraFailures } from "./recover";
-import { resumeWhenGreen, reviseAfterReverts } from "./revert";
+import { resumeWhenGreen, reviseAfterReverts, settleLingeringRegressions } from "./revert";
 import { startQueuedReverts } from "./revert-start";
 import { advanceScout } from "./scout";
 import { claimSlot } from "./slots";
@@ -186,6 +186,9 @@ export async function runTick(
   // A regression pause with no revert on its way any more ends once CI on the default branch is
   // green again, whatever fixed it (`revert.ts`).
   loop = await resumeWhenGreen(ctx, project, loop);
+  // A regression whose revert stopped without merging (its PR was closed after a resume kept
+  // its inbox item) is settled once no revert is on its way and no regression holds the loop.
+  settleLingeringRegressions(ctx, project, loop);
   // Work whose revert merged (and CI on the default branch is green again) goes back to its
   // builder as a revise round (`revert.ts`), also while paused, like any revise round.
   await reviseAfterReverts(ctx, project).catch((error: unknown) =>
