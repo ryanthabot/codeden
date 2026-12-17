@@ -12,6 +12,12 @@ export interface GitContext {
    * read when needed. A bare push goes there, not to the branch's own name.
    */
   upstreamBranch?: () => string | undefined;
+  /**
+   * The values git config has for a key where the command runs (`push.default`,
+   * `remote.<remote>.push`, ...), highest priority first, read when needed. The command line's
+   * `-c` settings are read by the classifier itself and come before these.
+   */
+  config?: (key: string) => readonly string[] | undefined;
   /** True when the command runs in the session's worktree (not `cd`'d or `-C`'d elsewhere). */
   inWorktree: boolean;
 }
@@ -49,9 +55,12 @@ function gitCommand(args: string[]): {
   sub: string | undefined;
   raw: string[];
   elsewhere: boolean;
+  settings: Map<string, string[]>;
 } {
   let i = 0;
   let elsewhere = false;
+  // `-c k=v` settings change what the command does (a push's refspecs, a folder), so keep them.
+  const settings = new Map<string, string[]>();
   while (i < args.length && args[i]?.startsWith("-")) {
     const option = args[i] as string;
     if (option.startsWith("--")) {
@@ -59,6 +68,13 @@ function gitCommand(args: string[]): {
       if (name.length > 2) {
         if (namesGlobal(name, GIT_GLOBAL_ELSEWHERE)) elsewhere = true;
         if (value.length === 0 && namesGlobal(name, GIT_GLOBAL_VALUED)) i += 1;
+        // `--config-env=name=VAR` sets a config value from the environment: its value isn't
+        // known here, so it counts as an unknown one.
+        if (namesGlobal(name, ["--config-env"])) {
+          const setting = value.length > 0 ? value.join("=") : (args[i + 1] ?? "");
+          const key = setting.split("=")[0]?.toLowerCase();
+          if (key) settings.set(key, [...(settings.get(key) ?? []), "?"]);
+        }
       }
       i += 1;
       continue;
@@ -69,12 +85,20 @@ function gitCommand(args: string[]): {
       const letter = option[k] as string;
       if (letter !== "C" && letter !== "c") continue;
       if (letter === "C") elsewhere = true;
+      if (letter === "c") {
+        // `-c k=v`, `-ck=v` or `-pc k=v`: the setting after the letter, else the next word.
+        const setting = option.slice(k + 1) || (args[i + 1] ?? "");
+        const eq = setting.indexOf("=");
+        const name = (eq < 0 ? setting : setting.slice(0, eq)).toLowerCase();
+        const value = eq < 0 ? "true" : setting.slice(eq + 1);
+        if (name) settings.set(name, [...(settings.get(name) ?? []), value]);
+      }
       takesValue = k === option.length - 1;
       break;
     }
     i += takesValue ? 2 : 1;
   }
-  return { sub: args[i]?.toLowerCase(), raw: args.slice(i + 1), elsewhere };
+  return { sub: args[i]?.toLowerCase(), raw: args.slice(i + 1), elsewhere, settings };
 }
 
 /**
@@ -86,10 +110,10 @@ export function classifyGit(
   args: string[],
   ctx: GitContext = { inWorktree: false },
 ): RiskAssessment {
-  const { sub, raw, elsewhere } = gitCommand(args);
+  const { sub, raw, elsewhere, settings } = gitCommand(args);
   const rest = raw.map((a) => a.toLowerCase());
   if (sub === "push") {
-    return classifyPush(raw, { ...ctx, inWorktree: ctx.inWorktree && !elsewhere });
+    return classifyPush(raw, { ...ctx, inWorktree: ctx.inWorktree && !elsewhere }, settings);
   }
   if (sub === "branch" && deletesUnmerged(raw)) {
     return risky("git_destructive", "Deletes a branch with unmerged work (-D)");
@@ -205,7 +229,11 @@ export function pushPrograms(args: string[]): string[] {
  * own branch doesn't: it only rewrites the session's own work, and the lease refuses if someone
  * else pushed there since.
  */
-function classifyPush(args: string[], ctx: GitContext): RiskAssessment {
+function classifyPush(
+  args: string[],
+  ctx: GitContext,
+  settings: Map<string, string[]>,
+): RiskAssessment {
   const push = parsePushArgs(args);
   const names = (options: string[]) => push.long.some((flag) => namesLong(flag, options));
   if (push.operands.some((a) => a.startsWith("+") && a.length > 1)) {
@@ -219,8 +247,15 @@ function classifyPush(args: string[], ctx: GitContext): RiskAssessment {
     return risky("git_destructive", "Deletes a remote branch");
   }
   // `--repo` already gives the remote, so every operand is a refspec, not the remote.
-  const refspecs = names(["repo"]) ? push.operands : push.operands.slice(1);
-  const own = pushesOwnBranch(push.long, refspecs, ctx);
+  const repoGiven = names(["repo"]);
+  const remote = repoGiven ? optionValue(args, "--repo") : push.operands[0];
+  const own = pushesOwnBranch(
+    push.long,
+    repoGiven ? push.operands : push.operands.slice(1),
+    ctx,
+    settings,
+    remote,
+  );
   const hard = names(["force", "mirror"]) || push.short.has("f");
   const lease = names(["force-with-lease"]);
   if (hard || (lease && !own)) {
@@ -230,25 +265,95 @@ function classifyPush(args: string[], ctx: GitContext): RiskAssessment {
   return SAFE;
 }
 
-/** True when every ref the push updates is the session's own branch. */
-function pushesOwnBranch(flags: string[], refspecs: string[], ctx: GitContext): boolean {
+/**
+ * True when every ref the push updates is the session's own branch. A push without refspecs
+ * follows git's config, not only the upstream (#129): `remote.<remote>.mirror` pushes every ref,
+ * `remote.<remote>.push` gives the refspecs, and else `push.default` decides (`matching` pushes
+ * every branch on both ends, main included). `-c` settings come first, then the repository's and
+ * the user's config.
+ */
+function pushesOwnBranch(
+  flags: string[],
+  refspecs: string[],
+  ctx: GitContext,
+  settings: Map<string, string[]>,
+  remote: string | undefined,
+): boolean {
   const own = ctx.ownBranch;
   if (!own || !ctx.inWorktree) return false;
   if (flags.some((flag) => namesLong(flag, PUSH_ALL_LONG))) return false;
   const current = () => ctx.currentBranch?.();
+  const branch = current();
+  const single = (key: string): string | undefined => {
+    const fromArgs = settings.get(key.toLowerCase());
+    if (fromArgs?.length) return fromArgs.at(-1);
+    return ctx.config?.(key)?.[0];
+  };
+  const all = (key: string): string[] => [
+    ...(settings.get(key.toLowerCase()) ?? []),
+    ...(ctx.config?.(key) ?? []),
+  ];
+  // The remote a bare push uses: the one named, else git's default for the branch.
+  const target =
+    remote ??
+    single("remote.pushDefault") ??
+    (branch ? single(`branch.${branch}.remote`) : undefined) ??
+    "origin";
+  // A mirroring remote pushes every ref, whatever refspecs the command line gives.
+  if (isTrue(single(`remote.${target}.mirror`))) return false;
   if (refspecs.length === 0) {
-    // A bare push follows the branch's configured upstream, which `git branch -u origin/main`
-    // can retarget away from the branch's own name (#115).
-    return current() === own && ctx.upstreamBranch?.() === own;
+    if (branch !== own) return false;
+    // remote.<remote>.push overrides push.default, and can name any branch.
+    const configured = all(`remote.${target}.push`);
+    if (configured.length > 0) {
+      return configured.every(
+        (spec) =>
+          !spec.startsWith("+") && !spec.startsWith(":") && isOwnRefspec(spec, current, own),
+      );
+    }
+    const mode = (single("push.default") ?? "simple").toLowerCase();
+    if (mode === "nothing") return true;
+    if (mode === "matching") return false;
+    if (mode === "current") return true;
+    if (mode === "upstream" || mode === "tracking" || mode === "simple") {
+      // A bare push follows the branch's configured upstream, which `git branch -u origin/main`
+      // can retarget away from the branch's own name (#115), and `-c branch.<name>.merge` too.
+      // Git can hold several merges; every one must be the session's branch.
+      const merges = all(`branch.${branch}.merge`);
+      const upstreams =
+        merges.length > 0
+          ? merges.map((merge) => /^refs\/heads\/(.+)$/.exec(merge)?.[1])
+          : [ctx.upstreamBranch?.()];
+      return upstreams.every((upstream) => upstream === own);
+    }
+    return false;
   }
-  return refspecs.every((spec) => {
-    const [src = "", dst] = spec.split(":");
-    const target = (dst ?? (src === "HEAD" || src === "@" ? current() : src))?.replace(
-      /^refs\/heads\//,
-      "",
-    );
-    return target === own;
-  });
+  return refspecs.every((spec) => isOwnRefspec(spec, current, own));
+}
+
+/** True when the refspec updates only `own`: its destination, or its source when it has none. */
+function isOwnRefspec(spec: string, current: () => string | undefined, own: string): boolean {
+  const [src = "", dst] = spec.split(":");
+  const target = (dst ?? (src === "HEAD" || src === "@" ? current() : src))?.replace(
+    /^refs\/heads\//,
+    "",
+  );
+  return target === own;
+}
+
+/** Git's boolean config values: an explicit false (or an empty value) is false, anything else true. */
+function isTrue(value: string | undefined): boolean {
+  return value !== undefined && !/^(|false|no|off|0)$/i.test(value);
+}
+
+/** The value of a long option given as `--name value` or `--name=value`. */
+function optionValue(args: string[], name: string): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] as string;
+    if (arg === name) return args[i + 1];
+    if (arg.startsWith(`${name}=`)) return arg.slice(name.length + 1);
+  }
+  return undefined;
 }
 
 /**

@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { classifyCommand, type RiskContext } from "../src/policy/risk";
 
@@ -106,5 +109,84 @@ describe("a push that updates anything but the session's own branch asks (#92)",
     ]) {
       expect(action(command), command).toBeNull();
     }
+  });
+});
+
+/**
+ * #129: a bare push doesn't only follow the upstream. `push.default=matching` pushes every
+ * branch present on both ends (main included), `remote.<remote>.push` gives the refspecs and
+ * `remote.<remote>.mirror` pushes everything, and all three can come from `-c`, the repository
+ * config or the user's global config.
+ */
+describe("a bare push follows the refspecs git's config gives it (#129)", () => {
+  it("asks when -c changes what a bare push updates", () => {
+    for (const command of [
+      "git -c push.default=matching push",
+      "git -c push.default=matching push origin",
+      "git -c remote.origin.mirror=true push",
+      `git -c remote.origin.push=refs/heads/${OWN}:refs/heads/main push`,
+      `git -c branch.${OWN}.merge=refs/heads/main push`,
+      "git --config-env=push.default=PUSH_DEFAULT push",
+    ]) {
+      expect(action(command), command).toBe("git_destructive");
+    }
+    // Settings that keep it on the session's branch stay free.
+    for (const command of [
+      "git -c push.default=current push",
+      "git -c push.default=nothing push",
+      `git -c remote.origin.push=refs/heads/${OWN}:refs/heads/${OWN} push`,
+    ]) {
+      expect(action(command), command).toBeNull();
+    }
+  });
+
+  it("asks when the repository's push config sends a bare push past the session's branch", () => {
+    const root = mkdtempSync(join(tmpdir(), "codeden-push-"));
+    const git = join(root, ".git");
+    mkdirSync(git, { recursive: true });
+    writeFileSync(join(git, "HEAD"), `ref: refs/heads/${OWN}\n`);
+    const config = (...extra: string[]) =>
+      writeFileSync(
+        join(git, "config"),
+        [
+          `[branch "${OWN}"]`,
+          "\tremote = origin",
+          `\tmerge = refs/heads/${OWN}`,
+          ...extra,
+          "",
+        ].join("\n"),
+      );
+    const ctx = { cwd: root, ownBranch: OWN };
+    config();
+    expect(classifyCommand("git push", ctx).risky).toBe(false);
+    for (const [name, lines, command] of [
+      ["push.default=matching", ["[push]", "\tdefault = matching"], "git push"],
+      ["push.default=matching origin", ["[push]", "\tdefault = matching"], "git push origin"],
+      ["remote.origin.mirror", ['[remote "origin"]', "\tmirror = true"], "git push origin"],
+      [
+        "remote.origin.push",
+        ['[remote "origin"]', "\tpush = refs/heads/main:refs/heads/main"],
+        "git push origin",
+      ],
+    ] as const) {
+      config(...lines);
+      expect(classifyCommand(command, ctx).risky, name).toBe(true);
+    }
+    // The ordinary modes and a refspec that only updates the session's branch stay free.
+    for (const [lines, command] of [
+      [["[push]", "\tdefault = upstream"], "git push"],
+      [["[push]", "\tdefault = simple"], "git push"],
+      [['[remote "origin"]', `\tpush = refs/heads/${OWN}:refs/heads/${OWN}`], "git push"],
+    ] as const) {
+      config(...lines);
+      expect(classifyCommand(command, ctx).risky, lines.join(" ")).toBe(false);
+    }
+  });
+
+  it("asks when the user's global config changes a bare push", () => {
+    const home = mkdtempSync(join(tmpdir(), "codeden-home-"));
+    writeFileSync(join(home, ".gitconfig"), "[push]\n\tdefault = matching\n");
+    const ctx = { ...worktree, home, platform: process.platform };
+    expect(classifyCommand("git push", ctx).risky).toBe(true);
   });
 });

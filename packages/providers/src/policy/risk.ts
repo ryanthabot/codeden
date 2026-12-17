@@ -1,4 +1,4 @@
-import { currentGitBranch, upstreamGitBranch } from "../util/git-head";
+import { currentGitBranch, gitConfigValues, upstreamGitBranch } from "../util/git-head";
 import { agentPermissionsCommand } from "./agent-permissions";
 import {
   asksAtEveryLevel,
@@ -25,7 +25,7 @@ import { inlineScripts } from "./inline-scripts";
 import { classifyInstall } from "./installs";
 import { itemWrites } from "./item-writes";
 import { MAX_LOCATIONS, moveTo } from "./locations";
-import { isInside, isSecretPath, resolveAgainst } from "./paths";
+import { homeOf, isInside, isSecretPath, resolveAgainst } from "./paths";
 import { powershellRunsCode } from "./powershell-reads";
 import { projectConfigCommand } from "./project-config";
 import { providerLoginCommand } from "./provider-logins";
@@ -297,6 +297,9 @@ function classifyActions(
           const branch = current();
           return branch ? upstreamGitBranch(ctx.cwd, branch) : undefined;
         }),
+      // What a bare push follows besides the upstream: push.default, remote refspecs and
+      // remote mirrors, from the repository's config and the user's global one (#129).
+      config: (key) => gitConfigValues(ctx.cwd, key, { home: homeOf(ctx), env: ctx.env }),
       inWorktree: isInside(resolveAgainst(".", ctx), ctx.cwd, ctx),
     });
     // `git checkout <ref> -- .codeden/project.json` writes CodeDen's project config.

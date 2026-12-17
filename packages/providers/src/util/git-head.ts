@@ -72,19 +72,84 @@ export function currentGitBranch(dir: string): string | undefined {
  * only; never runs git.
  */
 export function upstreamGitBranch(dir: string, branch: string): string | undefined {
-  const dirs = gitDirs(dir);
-  if (!dirs) return undefined;
-  let config: string;
-  try {
-    config = readFileSync(path.join(dirs.commonDir, "config"), "utf8");
-  } catch {
-    return undefined;
-  }
-  const merges = configEntries(config)
-    .filter((e) => e.section === "branch" && e.subsection === branch && e.key === "merge")
-    .map((e) => e.value);
+  const merges = gitConfigValues(dir, `branch.${branch}.merge`);
   if (merges.length !== 1) return undefined;
   return /^refs\/heads\/(.+)$/.exec(merges[0] as string)?.[1];
+}
+
+/** Where git config comes from for a checkout: its repository, and the user's global files. */
+export interface GitConfigOptions {
+  /** The user's home, for `~/.gitconfig` and the default XDG folder. Without it only the repository's config is read. */
+  home?: string;
+  /** The environment, for `XDG_CONFIG_HOME`. Defaults to `process.env`. */
+  env?: Readonly<Record<string, string | undefined>>;
+}
+
+/** The config files that apply to the checkout at `dir`, highest priority first. */
+function configFiles(dir: string, options: GitConfigOptions): string[] {
+  const files: string[] = [];
+  const dirs = gitDirs(dir);
+  if (dirs) files.push(path.join(dirs.commonDir, "config"));
+  const home = options.home;
+  if (home) {
+    // Git reads the XDG file first and ~/.gitconfig after it, so the latter wins.
+    files.push(path.join(home, ".gitconfig"));
+    const xdg = (options.env ?? process.env).XDG_CONFIG_HOME?.trim() || path.join(home, ".config");
+    files.push(path.join(xdg, "git", "config"));
+  }
+  return files;
+}
+
+/**
+ * The values git config has for `key` for the checkout at `dir`, highest priority first: the
+ * repository's config, then the user's global one (`~/.gitconfig`, then
+ * `$XDG_CONFIG_HOME/git/config`). Section and variable names match in any case and a subsection
+ * exactly, as git reads them. Reads files only; never runs git.
+ */
+export function gitConfigValues(
+  dir: string,
+  key: string,
+  options: GitConfigOptions = {},
+): string[] {
+  const wanted = configKey(key);
+  const values: string[] = [];
+  for (const file of configFiles(dir, options)) {
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    // Within one file the last value wins, so it comes first.
+    const found = configEntries(text)
+      .filter((e) => matchesKey(e, wanted))
+      .map((e) => e.value)
+      .reverse();
+    values.push(...found);
+  }
+  return values;
+}
+
+/** A config key split as git reads it: section and variable name in any case, subsection as is. */
+function configKey(key: string): Pick<ConfigEntry, "section" | "subsection" | "key"> {
+  const parts = key.split(".");
+  const subsection = parts.slice(1, -1).join(".");
+  return {
+    section: (parts[0] ?? "").toLowerCase(),
+    ...(subsection ? { subsection } : {}),
+    key: (parts.at(-1) ?? "").toLowerCase(),
+  };
+}
+
+function matchesKey(
+  entry: ConfigEntry,
+  wanted: Pick<ConfigEntry, "section" | "subsection" | "key">,
+): boolean {
+  return (
+    entry.section === wanted.section &&
+    entry.key === wanted.key &&
+    entry.subsection === wanted.subsection
+  );
 }
 
 interface ConfigEntry {
