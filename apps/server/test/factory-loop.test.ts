@@ -487,6 +487,32 @@ describe("factory loop state machine (§10.1)", () => {
     expect(env.inbox.find(inboxId)?.status).toBe("resolved");
   });
 
+  it("a regression settles when its revert PR closes after a manual resume", async () => {
+    env = createFactoryEnv();
+    env.gh.revertsExact = false;
+    enable();
+    const it1 = backlogItem();
+    const verifying = await toVerifying(it1);
+    review(verifying);
+    await tick();
+    const merged = item(it1.id);
+    env.gh.main.checks = "failure";
+    env.gh.commitState.set(merged.mergeSha as string, "failure");
+    await tick();
+    expect(item(it1.id).stage).toBe("reverted");
+    const revert = items().find((i) => i.source === "revert") as FactoryItem;
+    const inboxId = `inbox:factory-regression:${it1.id}`;
+    expect(env.inbox.find(inboxId)?.status).toBe("open");
+    // A person resumes while the revert is still on its way: it keeps its item for later.
+    await env.factory.resume(env.project.id);
+    expect(env.inbox.find(inboxId)?.status).toBe("open");
+    // Then the revert PR is closed: nothing is on its way any more, so nothing would settle it.
+    await env.gh.closePr(env.project.id, revert.pr?.number as number, "Not needed");
+    await tick();
+    expect(item(revert.id).stage).toBe("rejected");
+    expect(env.inbox.find(inboxId)?.status).toBe("resolved");
+  });
+
   it("resumes an item in verification after a restart", async () => {
     env = createFactoryEnv();
     enable();
