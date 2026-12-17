@@ -15,6 +15,7 @@ import type { EventStore } from "../../events/store";
 import type { SettingsStore } from "../../settings-store";
 import { errorMessage } from "../errors";
 import type { InboxService } from "../inbox-service";
+import { armChunkedTimer, type ChunkedTimer, cancelChunkedTimer, MAX_TIMER_MS } from "../max-timer";
 import { projectDefaultProvider } from "../projects/project-config";
 import type { ProjectService } from "../projects/project-service";
 import { effortFor, findModel } from "../providers/model-choice";
@@ -36,6 +37,8 @@ import {
   targetName,
 } from "./role-fallback";
 import type { ReplaceReason, RoleSessions } from "./role-sessions";
+
+export { MAX_TIMER_MS };
 
 export interface RoleLimitSwitchDeps {
   store: Pick<EventStore, "append">;
@@ -92,15 +95,8 @@ interface LimitHit {
 /** How long a model that just failed as unavailable is skipped for (it may come back). */
 export const UNAVAILABLE_SKIP_MS = 5 * 60_000;
 
-/** The longest delay a timer takes (about 24.8 days): Node fires a longer one at once. */
-export const MAX_TIMER_MS = 2 ** 31 - 1;
-
 /** A retry armed at a limit reset, in steps when the reset is further out than a timer takes. */
-interface ArmedRetry {
-  /** The timer armed now: a wait armed in steps replaces it after each step. */
-  timer: unknown;
-  cancelled: boolean;
-}
+type ArmedRetry = ChunkedTimer;
 
 const EMPTY_META = {
   workspaceMode: "repo_root" as const,
@@ -606,35 +602,24 @@ export class RoleLimitSwitch {
    * session with it.
    */
   private armRetry(sessionId: string, ms: number): ArmedRetry {
-    const armed: ArmedRetry = { timer: undefined, cancelled: false };
-    const at = (this.deps.now?.() ?? Date.now()) + ms;
-    const arm = () => {
-      if (armed.cancelled) return;
-      const left = at - (this.deps.now?.() ?? Date.now());
-      armed.timer = this.setTimer(
-        () => {
-          if (armed.cancelled) return;
-          // The step is over but the reset is not: arm the rest instead of retrying early.
-          if ((this.deps.now?.() ?? Date.now()) < at) {
-            arm();
-            return;
-          }
-          this.retry(sessionId).catch((error) => {
-            this.deps.log?.(
-              `provider switch: retrying session ${sessionId} failed: ${errorMessage(error)}`,
-            );
-          });
-        },
-        Math.max(0, Math.min(left, MAX_TIMER_MS)),
-      );
-    };
-    arm();
-    return armed;
+    const now = () => this.deps.now?.() ?? Date.now();
+    return armChunkedTimer({
+      at: now() + ms,
+      now,
+      setTimer: this.setTimer,
+      clearTimer: this.clearTimer,
+      onDue: () => {
+        this.retry(sessionId).catch((error) => {
+          this.deps.log?.(
+            `provider switch: retrying session ${sessionId} failed: ${errorMessage(error)}`,
+          );
+        });
+      },
+    });
   }
 
   private cancelRetry(armed: ArmedRetry): void {
-    armed.cancelled = true;
-    this.clearTimer(armed.timer);
+    cancelChunkedTimer(armed, this.clearTimer);
   }
 
   private cancelWaiting(sessionId: string): void {
