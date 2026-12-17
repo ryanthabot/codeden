@@ -1,4 +1,5 @@
 import type { Role } from "@codeden/contracts";
+import { NumberField } from "@/components/common/number-field";
 import { PickerFooterChoice } from "@/components/composer/model-picker/footer";
 import { ModelPicker } from "@/components/composer/model-picker/model-picker";
 import { KillSwitchButton } from "@/components/factory/kill-switch";
@@ -104,6 +105,46 @@ export function GeneralSettings() {
           <Switch
             checked={settings.sessions.autoRetry}
             onCheckedChange={(v) => update({ sessions: { autoRetry: v } })}
+          />
+        </SettingRow>
+        <SettingRow
+          label="Most turns at once"
+          help="Across all projects. The orchestrator and project managers don't count."
+          hint="Automatic sizes the limit from this computer's memory and processor cores (a 6-core, 32 GB PC gets 3). A session that waits for a turn says why and its place in line, and starts when one frees."
+        >
+          <select
+            className="rounded-lg border bg-background text-xs px-2 h-8"
+            aria-label="Most turns at once"
+            value={String(settings.sessions.maxConcurrentTurns)}
+            onChange={(e) =>
+              update({
+                sessions: {
+                  maxConcurrentTurns: e.target.value === "auto" ? "auto" : Number(e.target.value),
+                },
+              })
+            }
+          >
+            <option value="auto">Automatic</option>
+            {[1, 2, 3, 4, 6, 8, 12, 16].map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+        </SettingRow>
+        <SettingRow
+          label="Memory reserve (GB)"
+          help="No turn starts while free memory is below this. Running turns are never stopped."
+        >
+          <NumberField
+            decimal
+            aria-label="Memory reserve in GB"
+            min={0}
+            max={1024}
+            value={settings.sessions.memoryReserveGb}
+            onChange={(n) => update({ sessions: { memoryReserveGb: n } })}
+            wrapperClassName="w-24"
+            className="h-8 text-xs"
           />
         </SettingRow>
       </SettingsSection>

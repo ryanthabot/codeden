@@ -16,8 +16,9 @@ export type RiskAssessment =
       /**
        * Asks at every level, Full included, like `codeden`, but without its read-only refusal:
        * writing an agent's own allow-list (`./agent-permissions`), which would let that agent
-       * run what it lists without CodeDen asking, and reading an agent CLI's login
-       * (`./provider-logins`), which would hand over the user's account.
+       * run what it lists without CodeDen asking, reading an agent CLI's login
+       * (`./provider-logins`), which would hand over the user's account, and an action that
+       * leaves the machine or destroys data (`./external-actions`).
        */
       always?: true;
     };
@@ -40,6 +41,20 @@ export const touchesCodeden = (risk: RiskAssessment): boolean =>
  */
 export const asksAtEveryLevel = (risk: RiskAssessment): boolean =>
   risk.risky && (risk.codeden === true || risk.always === true);
+
+/**
+ * True for a verdict Full still asks about: what every level asks about, and the truly
+ * dangerous set: secrets and credentials, writes or deletes outside the workspace, force
+ * pushes and other destructive git, and code downloaded to run (#11). Ordinary workspace work
+ * (commands, installs, edits, checks) is not in it, so Full runs it.
+ */
+export const asksAtFull = (risk: RiskAssessment): boolean =>
+  risk.risky &&
+  (asksAtEveryLevel(risk) ||
+    risk.action === "outside_worktree" ||
+    risk.action === "secrets" ||
+    risk.action === "git_destructive" ||
+    risk.action === "network");
 
 /**
  * How severe a verdict is: the highest permission level that still asks about it. CodeDen's own

@@ -137,6 +137,7 @@ export function raiseInbox(
     sessionId?: string | null;
     issue?: GitHubIssueRef | null;
     pr?: GitHubPrRef | null;
+    decision?: InboxItem["decision"];
     /** When what it asks about changed (its `updatedAt`); now by default. */
     at?: string;
   },
@@ -145,6 +146,7 @@ export function raiseInbox(
   const same =
     existing?.title === item.title &&
     existing.body === item.body &&
+    JSON.stringify(existing?.decision ?? null) === JSON.stringify(item.decision ?? null) &&
     (!item.at || existing.updatedAt === item.at);
   if (existing?.status === "open" && same) return;
   const now = item.at ?? ctx.now().toISOString();
@@ -163,6 +165,7 @@ export function raiseInbox(
     requestId: null,
     issue: item.issue ?? null,
     pr: item.pr ?? null,
+    decision: item.decision ?? null,
     automationRunId: null,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,

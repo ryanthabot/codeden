@@ -5,7 +5,9 @@ import {
   isTurnRunningError,
   TURN_RUNNING_TEXT,
 } from "../sessions/outbox-holds";
+import { isTurnLimitError } from "../sessions/turn-slots";
 import type { FactoryContext } from "./context";
+import { itemHeld } from "./hold";
 import { builderResume } from "./prompts";
 import { isBusy } from "./sessions";
 import { claimSlot } from "./slots";
@@ -103,7 +105,8 @@ export async function awaitTurnRaceResume(
  * of an item in building, so they need it there when the turn calls them. If the turn doesn't
  * start, the item goes back to exactly how it was (failed, and recoverable on a later tick),
  * unless a report moved it on meanwhile. While the factory drains, `only` the drain's items go
- * back.
+ * back. A held issue's item is not recovered: it stays parked until the issue is released
+ * (`hold.ts`), like every other failed item.
  */
 export async function recoverTurnRaceFailures(
   ctx: FactoryContext,
@@ -117,6 +120,7 @@ export async function recoverTurnRaceFailures(
     .filter((i) => !only || only.has(i.id))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   for (const item of failed) {
+    if (itemHeld(ctx, item)) continue;
     const s = ctx.repo.find(item.builderSessionId as string)?.session;
     if (!s) continue;
     const failure = turnRaceFailure(ctx, s);
@@ -214,7 +218,7 @@ async function resumeBuilder(
   } catch (error) {
     const why = errorMessage(error);
     ctx.log?.(`factory: ${item.id}: could not tell the builder to carry on: ${why}`);
-    if (isTransientRunnerError(error) || isTurnRunningError(error)) {
+    if (isTransientRunnerError(error) || isTurnRunningError(error) || isTurnLimitError(error)) {
       ctx.store.updateItem(item.id, (i) => ({ ...i, note: `${RETRY_NOTE} (${why})` }), {
         touch: false,
       });

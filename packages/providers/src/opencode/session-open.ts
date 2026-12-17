@@ -1,8 +1,9 @@
 import type { ReasoningEffort } from "@codeden/contracts";
-import type { SessionConfigChange } from "../adapter";
+import { ProviderSessionError, type SessionConfigChange } from "../adapter";
 import { explicitModel } from "../util/model";
 import { type OpenCodeClient, OpenCodeHttpError, seg } from "./client";
 import { modelId, modelRef, openCodeVariant, SESSION_PERMISSIONS } from "./config";
+import { isStorageBusy } from "./errors";
 import { effortsOf } from "./models";
 import type { OcModel, OcModelRef, OcSession } from "./protocol";
 
@@ -13,6 +14,12 @@ import type { OcModel, OcModelRef, OcSession } from "./protocol";
 
 /** Key of CodeDen's entry in the session's instructions (`<context key="codeden">`). */
 const INSTRUCTIONS_KEY = "codeden";
+
+/** Tries at one request while OpenCode's database is busy, and the first wait between them. */
+export const SESSION_OPEN_ATTEMPTS = 5;
+export const SESSION_OPEN_BACKOFF_MS = 250;
+/** Longest single wait between tries. */
+const SESSION_OPEN_MAX_WAIT_MS = 2_000;
 
 /** The session's model and effort, and a change `configure()` queued for the next turn. */
 export class OpenCodeModelChoice {
@@ -128,22 +135,30 @@ export async function openOrResume(opts: OpenSessionOptions): Promise<OpenedSess
   let notice: string | undefined;
   if (resumeId) {
     try {
-      session = (await client.get<{ data: OcSession }>(`/api/session/${seg(resumeId)}`)).data;
-      await client.patch(`/api/session/${seg(resumeId)}`, { permissions: SESSION_PERMISSIONS });
-      if (ref) await client.post(`/api/session/${seg(resumeId)}/model`, { model: ref });
+      const path = `/api/session/${seg(resumeId)}`;
+      session = (
+        await retryWhileBusy("the session could not be resumed", () =>
+          client.get<{ data: OcSession }>(path),
+        )
+      ).data;
+      await retryWhileBusy("the session could not be resumed", () =>
+        client.patch(path, { permissions: SESSION_PERMISSIONS }),
+      );
+      if (ref)
+        await retryWhileBusy("the session could not be resumed", () =>
+          client.post(`${path}/model`, { model: ref }),
+        );
     } catch (error) {
       if (!(error instanceof OpenCodeHttpError) || error.status !== 404) throw error;
       session = undefined;
       notice = `Could not resume OpenCode session ${resumeId}; started a new one.`;
     }
   }
-  session ??= (
-    await client.post<{ data: OcSession }>("/api/session", {
-      location: { directory: opts.directory },
-      permissions: SESSION_PERMISSIONS,
-      ...(ref ? { model: ref } : {}),
-    })
-  ).data;
+  session ??= await createSession(client, {
+    location: { directory: opts.directory },
+    permissions: SESSION_PERMISSIONS,
+    ...(ref ? { model: ref } : {}),
+  });
   opts.adopt(session.id);
   await archive(client, session.id);
   const instructions = opts.systemPrompt?.trim();
@@ -159,6 +174,43 @@ export async function openOrResume(opts: OpenSessionOptions): Promise<OpenedSess
     ...(notice ? { notice } : {}),
     ...(refused && instructions ? { inlineInstructions: instructions } : {}),
   };
+}
+
+/**
+ * Run one request against OpenCode, retrying while its shared SQLite database is locked by
+ * another writer (several sessions starting at once, a migration, a backup): the same request
+ * works once that writer is done. Any other error is thrown as it is, and a lock that stays
+ * fails with a message that says the database was busy instead of a bare 500.
+ */
+async function retryWhileBusy<T>(doing: string, request: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await request();
+    } catch (error) {
+      if (!isStorageBusy(error)) throw error;
+      if (attempt >= SESSION_OPEN_ATTEMPTS) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new ProviderSessionError(
+          "storage_busy",
+          `OpenCode's database was busy (another process was writing to it), so ${doing} after ${attempt} attempts: ${reason}`,
+          "transient",
+        );
+      }
+      const wait = Math.min(SESSION_OPEN_BACKOFF_MS * 2 ** (attempt - 1), SESSION_OPEN_MAX_WAIT_MS);
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+}
+
+/** Create the session, retrying while OpenCode's shared database is busy (see `retryWhileBusy`). */
+async function createSession(
+  client: OpenCodeClient,
+  body: Record<string, unknown>,
+): Promise<OcSession> {
+  const res = await retryWhileBusy("the session could not be created", () =>
+    client.post<{ data: OcSession }>("/api/session", body),
+  );
+  return res.data;
 }
 
 /**

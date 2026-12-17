@@ -50,7 +50,7 @@ import {
 import { PrReviewInbox } from "./review-inbox";
 import { GithubStore, type IssueStateFilter } from "./store";
 import { GithubSync } from "./sync";
-import { resolveClosedTriage, syncedIssues, triagedIssues } from "./triage-inbox";
+import { decisionIssues, resolveClosedTriage, syncedIssues, triagedIssues } from "./triage-inbox";
 
 export interface GithubServiceDeps extends RunnerDeps {
   db: Db;
@@ -63,6 +63,8 @@ export interface GithubServiceDeps extends RunnerDeps {
   secrets: SecretStore;
   /** CodeDen's data directory: its credential files are never attached as evidence (§15). */
   home?: string;
+  /** CodeDen's install token: agent-written PR text is redacted against it (§15). */
+  installToken?: string;
   /** Brokers push credentials for runners that don't share this disk (§9.2). */
   git?: GitBroker;
   /** `fetch` for Octokit and the API base URL (tests point them at a fake GitHub). */
@@ -136,7 +138,10 @@ export class GithubService {
       });
     });
     this.inboxSafely("triage inbox", () =>
-      resolveClosedTriage(this.deps.inbox, triagedIssues(this.deps.inbox, this.data)),
+      resolveClosedTriage(this.deps.inbox, [
+        ...triagedIssues(this.deps.inbox, this.data),
+        ...decisionIssues(this.deps.inbox, this.data),
+      ]),
     );
     if (opts.sync !== false) this.sync.start();
   }
@@ -472,8 +477,8 @@ export class GithubService {
   }
 
   private prDeps() {
-    const { runner, runners, repo, git } = this.deps;
-    return { ...this.issueDeps(), runner, runners, repo, git };
+    const { runner, runners, repo, git, installToken } = this.deps;
+    return { ...this.issueDeps(), runner, runners, repo, git, installToken };
   }
 }
 

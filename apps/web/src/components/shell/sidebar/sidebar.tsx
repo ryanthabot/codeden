@@ -3,6 +3,7 @@ import {
   ChartColumnBig,
   FolderPlus,
   Inbox,
+  LayoutDashboard,
   PanelLeftClose,
   Pin,
   Plus,
@@ -116,6 +117,10 @@ export function Sidebar({ width, onClose }: { width: number | string; onClose?: 
         <NavRow href="/reports" link={{ to: "/reports" }}>
           <ChartColumnBig className="size-4 text-muted-foreground" />
           <span className="flex-1">Usage</span>
+        </NavRow>
+        <NavRow href="/control" link={{ to: "/control" }}>
+          <LayoutDashboard className="size-4 text-muted-foreground" />
+          <span className="flex-1">Control</span>
         </NavRow>
       </nav>
 

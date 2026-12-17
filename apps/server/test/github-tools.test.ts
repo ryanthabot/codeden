@@ -148,6 +148,58 @@ describe("attach evidence", () => {
     expect(env.gh.gitData.commits.get(next)?.parents).toEqual([commitSha]);
   });
 
+  it("redacts secrets from attached test output", async () => {
+    env.gh.addIssue();
+    const session = env.addSession({
+      issue: { number: 1, url: "https://github.com/acme/widgets/issues/1" },
+    });
+    const token = "ghp_16C7e42F292c6912E7710c838347Ae178B4a";
+    const bearer = "b3a1c9d2e4f6";
+    const pemBody = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAAB";
+    await env.service.attachEvidence(session.id, {
+      testOutput: [
+        "FAIL src/auth.test.ts",
+        `  GITHUB_TOKEN=${token}`,
+        "  SERVICE_TOKEN=abc123def456ghi789",
+        `  Authorization: Bearer ${bearer}`,
+        "  -----BEGIN OPENSSH PRIVATE KEY-----",
+        `  ${pemBody}`,
+        "  -----END OPENSSH PRIVATE KEY-----",
+        "1 failed, 42 passed",
+      ].join("\n"),
+    });
+    const comment = env.gh.issues.get(1)?.comments.at(-1)?.body ?? "";
+    expect(comment).toContain("FAIL src/auth.test.ts");
+    expect(comment).toContain("1 failed, 42 passed");
+    expect(comment).not.toContain(token);
+    expect(comment).not.toContain("abc123def456ghi789");
+    expect(comment).not.toContain(bearer);
+    expect(comment).not.toContain(pemBody);
+  });
+
+  it("redacts secrets from the summary and file captions too", async () => {
+    env.gh.addIssue();
+    const session = env.addSession({
+      issue: { number: 1, url: "https://github.com/acme/widgets/issues/1" },
+    });
+    const token = "ghp_16C7e42F292c6912E7710c838347Ae178B4a";
+    const bearer = "b3a1c9d2e4f6";
+    writeFileSync(join(env.dir, "notes.txt"), "notes\n");
+    await env.service.attachEvidence(session.id, {
+      files: [{ path: "notes.txt", caption: `Authorization: Bearer ${bearer}` }],
+      summary: [
+        `Ran the suite with GITHUB_TOKEN=${token}`,
+        "All checks passed.",
+        "See apps/server/test/github-tools.test.ts and PR #133.",
+      ].join("\n"),
+    });
+    const comment = env.gh.issues.get(1)?.comments.at(-1)?.body ?? "";
+    expect(comment).toContain("All checks passed.");
+    expect(comment).toContain("See apps/server/test/github-tools.test.ts and PR #133.");
+    expect(comment).not.toContain(token);
+    expect(comment).not.toContain(bearer);
+  });
+
   it("refuses files outside the worktree and needs a target", async () => {
     const session = env.addSession();
     await expect(env.service.attachEvidence(session.id, { summary: "x" })).rejects.toMatchObject({

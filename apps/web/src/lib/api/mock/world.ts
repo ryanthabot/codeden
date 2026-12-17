@@ -59,6 +59,24 @@ export class MockWorld {
       archivedSessionCounts: mockArchivedCounts(sessions),
       inbox: structuredClone(inboxItems),
       automations: structuredClone(automations),
+      // Two groups over the demo projects: one for the company, one for side work.
+      projectGroups: [
+        {
+          id: "g-hearth",
+          name: "Hearth Co",
+          projectIds: ["p-storefront", "p-billing"],
+          createdAt: "2026-12-01T09:00:00.000Z",
+          updatedAt: "2026-12-01T09:00:00.000Z",
+        },
+        {
+          id: "g-side",
+          name: "Side projects",
+          projectIds: ["p-notes"],
+          createdAt: "2026-12-02T09:00:00.000Z",
+          updatedAt: "2026-12-02T09:00:00.000Z",
+        },
+      ],
+      crossProjectPlans: [],
       scheduled: structuredClone(scheduled),
       runner,
       runners: structuredClone(runners),

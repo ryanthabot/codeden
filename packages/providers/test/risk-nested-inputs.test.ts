@@ -144,7 +144,7 @@ describe("PowerShell's other forms", () => {
       ],
       ps,
     );
-    asksAtAuto(["[IO.File]::ReadAllText('.env')"], ps);
+    asksAtBoth(["[IO.File]::ReadAllText('.env')"], ps);
     neverAsks(
       [
         "powershell -NoProfile -File scripts\\build.ps1",
@@ -166,6 +166,8 @@ describe("options of git, package runners and copies", () => {
       "git -c filter.x.clean='rm -rf /other' add .",
       "GIT_EDITOR='rm -rf /other' git commit",
       "GIT_SSH_COMMAND='rm -rf /other' git fetch",
+      "GIT_SSH='rm -rf /other' git fetch",
+      "git -c protocol.ext.allow=always ls-remote 'ext::rm -rf /other'",
       "npx --yes rimraf@5 /other",
       "xargs -I{} cp {} /other",
       "cp -t /other a",

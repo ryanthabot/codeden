@@ -6,9 +6,10 @@ import { PROVIDER_FAILURE_BACKOFF_MS, type ProviderCause, type Unavailable } fro
 
 /**
  * A factory session that failed because of its provider rather than its work (§10.1, Provider
- * availability): the provider's usage limit, a sign-in problem, a CLI too old to run, or a
- * session that never started. Read from the error kind the provider adapters give a failed
- * turn, or a refused open (`Session.startError`). A start the runner left unanswered isn't one.
+ * availability): the provider's usage limit, an unavailable endpoint, a sign-in problem, a CLI
+ * too old to run, or a session that never started. Read from the error kind the provider
+ * adapters give a failed turn, or a refused open (`Session.startError`). A start the runner left
+ * unanswered isn't one.
  */
 
 /** Nudge key prefix: this item's reviews skip the provider until the stored time. */
@@ -59,6 +60,7 @@ export function providerFailure(
   if (turn.error.kind === "usage_limit") {
     return { reason: "at its usage limit", until: turn.error.retryAt ?? null };
   }
+  if (turn.error.kind === "provider_unavailable") return { reason: "unavailable", until: null };
   if (turn.error.kind === "auth") return NOT_SIGNED_IN;
   return null;
 }

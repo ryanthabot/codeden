@@ -4,7 +4,8 @@
 // persist to FAKE_OPENCODE_STATE so a new process can resume them.
 // FAKE_OPENCODE_MODE: "no-providers" (nothing configured), "models-error" (`/api/model` 500),
 // "v1" (`--version` reports 1.19.5), "hang" (never prints its URL), "no-archive" (PATCH
-// rejects `archived`, like an OpenCode without archiving).
+// rejects `archived`, like an OpenCode without archiving), "busy-resume" (the first read,
+// permission patch and model switch of an existing session answer 500, like a busy database).
 // FAKE_OPENCODE_MODELS_DELAY_MS: the provider and model lists stay empty that long after start,
 // like a real OpenCode still loading them; generate/text fails an unknown model as it does.
 // FAKE_OPENCODE_URL_DELAY_MS: the URL line is printed that late, like a server on a busy machine.
@@ -18,6 +19,14 @@ const modelsDelayMs = Number(process.env.FAKE_OPENCODE_MODELS_DELAY_MS ?? 0);
 // Print the URL this late, like a server on an overloaded machine.
 const urlDelayMs = Number(process.env.FAKE_OPENCODE_URL_DELAY_MS ?? 0);
 const modelsLoaded = () => Date.now() - startedAt >= modelsDelayMs;
+// "busy-resume": each kind of request on an existing session answers 500 once, as when
+// another process holds OpenCode's database, then succeeds.
+const busySeen = new Set();
+function busyOnce(key) {
+  if (mode !== "busy-resume" || busySeen.has(key)) return false;
+  busySeen.add(key);
+  return true;
+}
 const logFile = process.env.FAKE_OPENCODE_LOG;
 const stateFile = process.env.FAKE_OPENCODE_STATE;
 const log = (entry) => {
@@ -53,6 +62,7 @@ const save = () => stateFile && writeFileSync(stateFile, JSON.stringify(sessions
 const clients = new Set();
 const waiters = new Map(); // permission/form id -> resolve(reply)
 const running = new Map(); // session id -> { interrupted, steers: [] }
+let bgShell; // the background shell `background` started, until `haltbg` stops it
 let seq = 0;
 const id = (p) => `${p}_${process.pid}_${++seq}`;
 const tokens = { input: 100, output: 20, reasoning: 5, cache: { read: 10, write: 0 } };
@@ -183,6 +193,16 @@ const SCRIPTS = {
     await tool(sid, msg, "shell", { command, description: "Run tests" }, gated(sid, "shell", [command], undefined, "all passed", { metadata: { exit: 0 } }));
     say(sid, msg, "Shell done.", 1);
   },
+  async background(sid, msg) {
+    bgShell = id("shl");
+    emit("shell.created", { info: { id: bgShell, command: "pnpm dev", cwd: sessions[sid]?.location?.directory } });
+    say(sid, msg, "Background started.");
+  },
+  async haltbg(sid, msg) {
+    if (bgShell) emit("shell.exited", { id: bgShell, exit: 0 });
+    bgShell = undefined;
+    say(sid, msg, "Background stopped.");
+  },
   async push(sid, msg) {
     const command = "git push --force origin main";
     await tool(sid, msg, "shell", { command }, gated(sid, "shell", [command], undefined, "pushed", { metadata: { exit: 0 } }));
@@ -252,8 +272,23 @@ const SCRIPTS = {
   async fail(sid) {
     throw Object.assign(new Error("boom"), { opencode: { type: "provider.auth", message: "Invalid API key", status: 401 } });
   },
+  // The shared SQLite database was busy (another server was writing): OpenCode's two messages.
+  async statement() {
+    throw Object.assign(new Error("Failed to execute statement: database is locked"), { opencode: { type: "UnknownError", message: "Failed to execute statement: database is locked" } });
+  },
+  async storage() {
+    throw Object.assign(new Error("Storage is in use by another process"), { opencode: { type: "UnknownError", message: "Storage is in use by another process" } });
+  },
   async retry(sid, msg) {
     emit("session.retry.scheduled", { sessionID: sid, assistantMessageID: msg, attempt: 1, at: Date.now(), error: { type: "provider.overloaded", message: "Overloaded" } });
+    say(sid, msg, "Recovered.");
+  },
+  async endpoint(sid, msg) {
+    for (let attempt = 1; attempt <= 10; attempt++) {
+      if (running.get(sid)?.interrupted) throw Object.assign(new Error("interrupted"), { interrupted: true });
+      emit("session.retry.scheduled", { sessionID: sid, assistantMessageID: msg, attempt, at: Date.now(), error: { type: "server_error", message: "Upstream request failed: Endpoint is unavailable." } });
+      await sleep(20);
+    }
     say(sid, msg, "Recovered.");
   },
   async crash() {
@@ -364,6 +399,16 @@ const server = createServer((req, res) => {
     if ((p = m(/^\/api\/session\/([^/]+)$/))) {
       const s = sessions[decodeURIComponent(p[1])];
       if (!s) return send(res, 404, { _tag: "SessionNotFoundError", message: "Session not found" });
+      // A busy database: the first request of each kind fails, the retry succeeds.
+      if (busyOnce(`${req.method} ${path}`)) {
+        return send(res, 500, {
+          _tag: "UnknownError",
+          message:
+            req.method === "GET"
+              ? "Failed to execute statement: database is locked"
+              : "Storage is in use by another process",
+        });
+      }
       if (req.method === "PATCH" && mode === "no-archive" && "archived" in body) {
         return send(res, 400, { _tag: "InvalidRequestError", message: "Unexpected key archived", kind: "Payload" });
       }
@@ -376,6 +421,12 @@ const server = createServer((req, res) => {
       return send(res, 200, { data: s });
     }
     if ((p = m(/^\/api\/session\/([^/]+)\/model$/))) {
+      if (busyOnce(`POST ${path}`)) {
+        return send(res, 500, {
+          _tag: "UnknownError",
+          message: "Failed to execute statement: database is locked",
+        });
+      }
       const s = sessions[decodeURIComponent(p[1])];
       s.model = body.model;
       save();

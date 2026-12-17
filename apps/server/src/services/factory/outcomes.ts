@@ -3,6 +3,7 @@ import { errorMessage } from "../errors";
 import { type FactoryContext, factoryNotice, pauseLoop, raiseInbox } from "./context";
 import { escalatedInboxId } from "./merge";
 import { shouldPause } from "./policy";
+import { redactDetail } from "./redact";
 import { isDarkFactory, raiseStuck, recordStuckDecision } from "./stuck";
 
 const AUDIT_TIMEOUT_MS = 5 * 60_000;
@@ -23,10 +24,13 @@ export function failItem(
 ): FactoryLoop {
   const at = ctx.now().toISOString();
   const kind = opts.kind ?? "checks";
+  // A reason can quote a check's detail (an audit's output, a reviewer's finding): it is
+  // stored on the item, shown in the PM's status and digest, and must carry no secret.
+  const safeReason = redactDetail(reason);
   ctx.store.updateItem(item.id, (i) => ({
     ...i,
     stage: "failed",
-    reason,
+    reason: safeReason,
     failureKind: kind,
     note: null,
     finishedAt: at,
@@ -40,8 +44,8 @@ export function failItem(
       title: `Factory item failed: ${item.title}`,
       text:
         kind === "infrastructure"
-          ? `${reason}. This is outside its code: the factory puts it back by itself once the cause is gone.`
-          : reason,
+          ? `${safeReason}. This is outside its code: the factory puts it back by itself once the cause is gone.`
+          : safeReason,
       itemIds: [item.id],
       wake: false,
     });
@@ -133,19 +137,32 @@ export function markStuck(
   return next;
 }
 
-/** Run the project's audit command (security/dependency scan) in the builder's worktree. */
+/**
+ * Run the project's audit command (security/dependency scan) in the builder's worktree. Like
+ * the remote audit (`auditCommand`, `runner-audit.ts`), a result only counts for the PR head:
+ * the worktree must be checked out at `head` and clean before and after the scan. When it isn't,
+ * nothing is recorded (`pending`) and the security check says why.
+ */
 export async function runAudit(
   ctx: FactoryContext,
   command: string,
   cwd: string,
-): Promise<{ ok: boolean; detail: string }> {
+  head: string,
+): Promise<{ ok: boolean; detail: string; pending?: boolean }> {
   const [cmd, ...args] = command.split(/\s+/).filter(Boolean);
   if (!cmd) return { ok: true, detail: "no audit command" };
+  if (!head) return { ok: false, detail: "the PR head is unknown", pending: true };
+  const before = await checkoutState(ctx, cwd, head);
+  if (before) return { ok: false, detail: before, pending: true };
   try {
     const res = await ctx.exec(cmd, args, { cwd, timeoutMs: AUDIT_TIMEOUT_MS });
+    const after = await checkoutState(ctx, cwd, head);
+    if (after) return { ok: false, detail: `${after} after the audit`, pending: true };
     if (res.notFound) return { ok: false, detail: `${cmd} is not installed` };
     if (res.timedOut) return { ok: false, detail: "the audit timed out" };
-    const tail = `${res.stdout}\n${res.stderr}`
+    // Redact the full output first: a private key whose BEGIN line sits above the tail would
+    // otherwise leave its base64 body in the cut. The tail and the 300-char cut come last.
+    const tail = redactDetail(`${res.stdout}\n${res.stderr}`)
       .trim()
       .split(/\r?\n/)
       .slice(-3)
@@ -157,4 +174,26 @@ export async function runAudit(
   } catch (error) {
     return { ok: false, detail: errorMessage(error) };
   }
+}
+
+/**
+ * Why the worktree can't certify `head`: it isn't checked out there, or it has uncommitted
+ * changes. The same reading as the remote guard (`auditCommand`), run before and after the scan.
+ */
+async function checkoutState(
+  ctx: FactoryContext,
+  cwd: string,
+  head: string,
+): Promise<string | null> {
+  const rev = await ctx.exec("git", ["rev-parse", "--verify", "HEAD"], { cwd });
+  if (rev.notFound) return "git is not installed, so the audit can't be tied to the PR head";
+  const actual = rev.stdout.trim();
+  if (rev.code !== 0 || !actual) return "The builder's worktree is not a git checkout";
+  if (actual !== head)
+    return `The builder's worktree is at ${actual.slice(0, 12)}, not the PR head ${head.slice(0, 12)}`;
+  const status = await ctx.exec("git", ["status", "--porcelain", "--untracked-files=normal"], {
+    cwd,
+  });
+  if (status.code !== 0) return "The builder's worktree state could not be read";
+  return status.stdout.trim() ? "The builder's worktree has uncommitted changes" : null;
 }

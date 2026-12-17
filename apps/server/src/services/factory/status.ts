@@ -52,6 +52,7 @@ export function workItem(
     issue: i.issue,
     pr: i.pr,
     score: i.score,
+    dueAt: i.dueAt,
     sessionId: i.builderSessionId,
     reviewerSessionId: i.reviewerSessionId,
     activeSessionId:

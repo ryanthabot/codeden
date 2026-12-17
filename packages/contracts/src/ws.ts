@@ -3,6 +3,7 @@ import { ErrorInfo, Id, Timestamp } from "./common";
 import { Automation } from "./entities/automation";
 import { InboxItem } from "./entities/inbox";
 import { Project } from "./entities/project";
+import { CrossProjectPlan, ProjectGroup } from "./entities/project-group";
 import { ItemRecord, Session, Thread, Turn } from "./entities/session";
 import { RawEventEnvelope } from "./events";
 import { RoleSessionsRef } from "./orchestration";
@@ -37,6 +38,12 @@ export const SNAPSHOT_ARCHIVED_SESSIONS_DAYS = 7;
 /** ...and at most this many of them, the most recently archived. */
 export const SNAPSHOT_ARCHIVED_SESSIONS_MAX = 100;
 
+/**
+ * The snapshot carries at most this many cross-project plans per group, the newest. A group's
+ * older plans are fetched on demand (`GET /api/project-groups/:id/plans`) when its page asks.
+ */
+export const SNAPSHOT_CROSS_PROJECT_PLANS_PER_GROUP = 20;
+
 /** Everything the app shell needs on load. Transcripts are loaded per session. */
 export const Snapshot = z.object({
   seq: z.int().nonnegative(),
@@ -59,6 +66,14 @@ export const Snapshot = z.object({
   archivedSessionCounts: z.record(Id, z.int().nonnegative()).default({}),
   inbox: z.array(InboxItem),
   automations: z.array(Automation),
+  /** The owner's project groups (their organisation only; see `ProjectGroup`). */
+  projectGroups: z.array(ProjectGroup).default([]),
+  /**
+   * Cross-project plans planned from groups, oldest first: the newest
+   * `SNAPSHOT_CROSS_PROJECT_PLANS_PER_GROUP` per group. A group's older plans are fetched on
+   * demand (`GET /api/project-groups/:id/plans`); their parts follow their sessions.
+   */
+  crossProjectPlans: z.array(CrossProjectPlan).default([]),
   /** Upcoming scheduled runs across projects (§8.4 Now / Next). */
   scheduled: z.array(ScheduledRun).default([]),
   /** The orchestrator and PM sessions (§8.1), also present in `sessions`. */

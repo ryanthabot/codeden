@@ -1,5 +1,5 @@
 import type { ApprovalAction, AutonomyLevel } from "@codeden/contracts";
-import { asksAtEveryLevel, mostSevere, touchesCodeden } from "../policy/assessment";
+import { asksAtFull, mostSevere, touchesCodeden } from "../policy/assessment";
 import { resolveAgainst } from "../policy/paths";
 import { readOnlyCommandDenial } from "../policy/read-only";
 import {
@@ -39,7 +39,8 @@ const ALLOW: PolicyDecision = { kind: "allow" };
  * - read_only (or a read-only role) -> edits refused, commands only when read-only
  * - supervised -> every edit and command goes to the user, plus anything risky
  * - auto       -> only risky calls go to the user
- * - full       -> only writes outside the worktree go to the user
+ * - full       -> only the truly dangerous set goes to the user: writes outside the worktree,
+ *                 secrets, destructive git, downloaded code and external actions
  * Asks that come from the user's own OpenCode rules (subagents, skills, MCP tools, `.env`
  * reads) go to the user unless the classifier clears them.
  */
@@ -172,8 +173,8 @@ export class OpenCodePolicy {
       return ALLOW;
     }
     if (!risk.risky) return ALLOW;
-    const always = alwaysRisky || asksAtEveryLevel(risk);
-    if (this.autonomy === "full" && risk.action !== "outside_worktree" && !always) return ALLOW;
+    const always = alwaysRisky || asksAtFull(risk);
+    if (this.autonomy === "full" && !always) return ALLOW;
     return { kind: "ask", action: risk.action, reason: risk.reason };
   }
 

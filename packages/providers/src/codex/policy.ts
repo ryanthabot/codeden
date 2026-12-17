@@ -1,5 +1,5 @@
 import type { AutonomyLevel } from "@codeden/contracts";
-import { asksAtEveryLevel, mostSevere } from "../policy/assessment";
+import { asksAtFull, mostSevere } from "../policy/assessment";
 import { resolveAgainst } from "../policy/paths";
 import {
   classifyCommand,
@@ -26,9 +26,7 @@ import type { RequestPermissionProfile } from "./protocol/v2";
  */
 export function levelAllows(autonomy: AutonomyLevel, risk: RiskAssessment): boolean {
   if (autonomy === "auto") return !risk.risky;
-  if (autonomy === "full") {
-    return !risk.risky || (risk.action !== "outside_worktree" && !asksAtEveryLevel(risk));
-  }
+  if (autonomy === "full") return !risk.risky || !asksAtFull(risk);
   return false;
 }
 

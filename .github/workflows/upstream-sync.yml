@@ -1,0 +1,387 @@
+name: Sync official main
+
+# Brings the official project's main (leonvanzyl/codeden) into ours by merge, and merges the
+# pull request by itself once the checks pass on the merge result.
+#
+# Why a schedule: the official project moves without telling us, so the sync checks every 6
+# hours, and on demand from Actions > Sync official main > Run workflow.
+#
+# Guards, so a sync can never lose our work:
+# - Only leonvanzyl/codeden's main is read. The upstream remote is hardcoded below and other
+#   forks are never synced; nothing pushes to it (only origin, and only the sync branch).
+# - A run with nothing new does nothing: when official main is already an ancestor of ours it
+#   stops before touching anything.
+# - One branch (sync/upstream) and one pull request. An outdated branch is brought up to date
+#   by merging our main into it again, never by rebasing or force-pushing, and our main is
+#   never rewritten.
+# - On a conflict the merge is aborted: nothing is pushed, our main stays as it is, and the
+#   sync is reported as held.
+#
+# Where a hold is reported: one issue, "Upstream sync held: official main into ours", labelled
+# factory:hold so the factory lists it as held. Every held run (a conflict, a failing check or
+# any other failure) updates it with the conflicting paths or the failing check and the next
+# step; the run that merges the sync, or finds nothing to sync, closes it. A held sync is
+# never only on the run page.
+#
+# Why the checks run here: a pull request opened with GITHUB_TOKEN does not start ci.yml
+# (GitHub's recursion guard), so it would have no checks at all. This workflow runs the same
+# core checks itself on the merge result, plus the packed CLI install and start check from
+# ci.yml's package job (scripts/check-packed-cli.sh, shared so the two cannot drift), and
+# merges the pull request with a merge commit only after they pass - never unchecked, and
+# never counting "no required checks" as green. The
+# repository has auto-merge disabled, so `gh pr merge --auto` would fail; the merge is a
+# direct `gh pr merge --merge` after the checks.
+#
+# Why the jobs are split: the checks run new code from upstream and its dependency install
+# scripts, so they get a read-only token and a checkout that keeps no credentials. The check
+# job builds the merge result and packs it as an artifact; the merge job takes exactly that
+# commit, pushes it, opens or updates the pull request, and merges it - the only job that can
+# write to the repository's code, and it runs none of the merged code. A small report job,
+# with only issues: write, keeps the held-sync issue.
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+# No token by default: each job asks for what it needs.
+permissions: {}
+
+# One sync at a time: two runs would race on the same branch. A queued run waits instead of
+# cancelling the one in progress, which may be in the middle of a merge or a push.
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_URL: https://github.com/leonvanzyl/codeden.git
+  SYNC_BRANCH: sync/upstream
+  PR_TITLE: "sync: official main into ours"
+  # The one held report. Found by its exact title, so a later run edits it instead of opening
+  # a second one.
+  HOLD_TITLE: "Upstream sync held: official main into ours"
+  HOLD_LABEL: "factory:hold"
+  # What the check job hands to the merge job: the exact commit it checked, and the pull
+  # request body.
+  SYNC_BUNDLE: upstream-sync.bundle
+  SYNC_BODY: upstream-sync-pr.md
+
+jobs:
+  check:
+    name: Merge official main and check the result
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # The merged code runs here, so this job can only read.
+    permissions:
+      contents: read
+    outputs:
+      status: ${{ steps.merge.outputs.status }}
+      branch: ${{ steps.merge.outputs.branch }}
+      base: ${{ steps.merge.outputs.base }}
+      upstream: ${{ steps.merge.outputs.upstream }}
+      reason: ${{ steps.merge.outputs.reason }}
+      conflicts: ${{ steps.merge.outputs.conflicts }}
+      head: ${{ steps.head.outputs.sha }}
+      install: ${{ steps.install.outcome }}
+      typecheck: ${{ steps.typecheck.outcome }}
+      lint: ${{ steps.lint.outcome }}
+      test: ${{ steps.test.outcome }}
+      build: ${{ steps.build.outcome }}
+    steps:
+      # Full history: the merge needs both sides' commits, and --is-ancestor needs the shared
+      # history to answer. Always main, even when dispatched from another branch. The checkout
+      # keeps no credentials: after the merge, new upstream code and install scripts run here.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Merge official main into the sync branch
+        id: merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          node scripts/upstream-sync.mjs
+
+      - name: Record the checked head
+        id: head
+        if: steps.merge.outputs.status == 'merged'
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # ci.yml does not run on this pull request (see the top), so the checks that gate its
+      # merge run here, on the merge result.
+      - name: Install
+        id: install
+        if: steps.merge.outputs.status == 'merged'
+        uses: ./.github/actions/setup
+
+      - name: Typecheck
+        id: typecheck
+        if: steps.merge.outputs.status == 'merged'
+        run: pnpm typecheck
+
+      - name: Lint
+        id: lint
+        if: steps.merge.outputs.status == 'merged'
+        run: pnpm lint
+
+      - name: Test
+        id: test
+        if: steps.merge.outputs.status == 'merged'
+        run: pnpm test
+
+      - name: Build
+        id: build
+        if: steps.merge.outputs.status == 'merged'
+        run: pnpm build
+
+      # The same packed CLI install and start check as ci.yml's package job, from one shared
+      # script: a sync that breaks bundling, the tarball or native modules is caught here.
+      - name: Check the packed CLI
+        if: steps.merge.outputs.status == 'merged'
+        run: bash scripts/check-packed-cli.sh
+
+      # The merge job cannot see this workspace, and it must push exactly the commit that was
+      # checked: a bundle carries that commit and its objects, and nothing else.
+      - name: Pack the checked merge result
+        if: steps.merge.outputs.status == 'merged'
+        env:
+          BASE: ${{ steps.merge.outputs.base }}
+        run: |
+          cp "${{ steps.merge.outputs.pr_body }}" "$SYNC_BODY"
+          git bundle create "$SYNC_BUNDLE" "refs/heads/$SYNC_BRANCH" "^$BASE"
+
+      - name: Keep it for the merge job
+        if: steps.merge.outputs.status == 'merged'
+        uses: actions/upload-artifact@v7
+        with:
+          name: upstream-sync
+          path: |
+            ${{ env.SYNC_BUNDLE }}
+            ${{ env.SYNC_BODY }}
+          retention-days: 1
+
+      - name: Report a failed check
+        if: failure() && steps.merge.outputs.status == 'merged'
+        run: |
+          {
+            echo "## Sync held: a check did not pass"
+            echo
+            echo "The merge result on \`$SYNC_BRANCH\` did not pass the checks, so nothing was merged. The branch and its pull request stay as they are; the next run checks the result again."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  merge:
+    name: Push the sync branch and merge the pull request
+    needs: check
+    if: needs.check.outputs.status == 'merged'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Write access for the push and the merge, and for nothing else: this job runs none of
+    # the merged code.
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      landed: ${{ steps.land.outputs.landed }}
+      held: ${{ steps.land.outputs.held }}
+    steps:
+      # Full history so the checked result's base is present even when our main moved after
+      # the checks (the bundle names it as a prerequisite). The default persisted credentials
+      # are what lets this job push; no merged code runs here.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Take the checked merge result
+        uses: actions/download-artifact@v8
+        with:
+          name: upstream-sync
+          path: .sync
+
+      # A plain push: if the branch somehow moved under us it is rejected, never forced.
+      - name: Push the sync branch
+        env:
+          CHECKED: ${{ needs.check.outputs.head }}
+          BRANCH: ${{ needs.check.outputs.branch }}
+        run: |
+          git fetch ".sync/$SYNC_BUNDLE" "refs/heads/$BRANCH:refs/heads/$BRANCH"
+          if [ "$(git rev-parse "refs/heads/$BRANCH")" != "$CHECKED" ]; then
+            echo "::error::the artifact does not hold the checked commit"
+            exit 1
+          fi
+          git push origin "refs/heads/$BRANCH:refs/heads/$BRANCH"
+
+      - name: Open or update the sync pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pr=$(gh pr list --head "$SYNC_BRANCH" --state open --json number --jq '.[0].number')
+          if [ -z "$pr" ]; then
+            gh pr create --base main --head "$SYNC_BRANCH" --title "$PR_TITLE" --body-file ".sync/$SYNC_BODY"
+            pr=$(gh pr list --head "$SYNC_BRANCH" --state open --json number --jq '.[0].number')
+          else
+            gh pr edit "$pr" --title "$PR_TITLE" --body-file ".sync/$SYNC_BODY"
+          fi
+          echo "number=$pr" >> "$GITHUB_OUTPUT"
+
+      - name: Merge the pull request (merge commit only)
+        id: land
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.pr.outputs.number }}
+          BASE: ${{ needs.check.outputs.base }}
+          CHECKED: ${{ needs.check.outputs.head }}
+        run: |
+          # The checks ran against our main at BASE. If main moved meanwhile, GitHub would
+          # merge a result nobody checked: hold this run and let the next one re-check it.
+          git fetch --quiet origin main
+          if [ "$(git rev-parse origin/main)" != "$BASE" ]; then
+            echo "::warning::main moved while the checks ran; holding the sync for the next run"
+            echo "Held: our main moved during the run, so the merge result was not the one checked. The next run updates the sync branch and checks it again." >> "$GITHUB_STEP_SUMMARY"
+            echo "held=our main moved while the checks ran, so the merge result was not the one checked" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Same for the pull request head: merge only the commit the checks ran on. The push
+          # above just moved it, so give GitHub a moment to report it.
+          for attempt in $(seq 1 12); do
+            head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)
+            if [ "$head" = "$CHECKED" ]; then break; fi
+            echo "Pull request #$PR is at $head, not the checked $CHECKED yet; waiting ($attempt/12)"
+            sleep 10
+          done
+          if [ "$head" != "$CHECKED" ]; then
+            echo "::warning::the pull request head moved after the checks; holding the sync"
+            echo "Held: \`$SYNC_BRANCH\` moved after the checks, so they no longer cover its head. The next run checks it again." >> "$GITHUB_STEP_SUMMARY"
+            echo "held=the sync branch moved after the checks, so they no longer covered its head" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # GitHub computes mergeability asynchronously after a push.
+          for attempt in $(seq 1 12); do
+            state=$(gh pr view "$PR" --json mergeable --jq .mergeable)
+            if [ "$state" != UNKNOWN ]; then break; fi
+            echo "Pull request #$PR is not computed yet; waiting ($attempt/12)"
+            sleep 10
+          done
+          if [ "$state" != MERGEABLE ]; then
+            echo "::error::Pull request #$PR is $state, not MERGEABLE; not merging"
+            exit 1
+          fi
+          # Never --squash or --rebase: both sides' history is kept.
+          gh pr merge "$PR" --merge
+          echo "landed=true" >> "$GITHUB_OUTPUT"
+
+  # The factory works from issues, not the run page: one held issue, updated by every held
+  # run and closed by the run that merges the sync (or finds nothing to sync). It only gets
+  # issues: write, never the code's token.
+  report:
+    name: Report a held sync
+    needs: [check, merge]
+    if: always() && (needs.check.result == 'failure' || needs.merge.result == 'failure' || needs.merge.outputs.held != '' || needs.check.outputs.status == 'up-to-date' || needs.merge.outputs.landed == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Report the held sync
+        if: needs.check.result == 'failure' || needs.merge.result == 'failure' || needs.merge.outputs.held != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATUS: ${{ needs.check.outputs.status }}
+          HOLD: ${{ needs.merge.outputs.held }}
+          REASON: ${{ needs.check.outputs.reason }}
+          CONFLICTS: ${{ needs.check.outputs.conflicts }}
+          UPSTREAM: ${{ needs.check.outputs.upstream }}
+          BASE: ${{ needs.check.outputs.base }}
+          INSTALL: ${{ needs.check.outputs.install }}
+          TYPECHECK: ${{ needs.check.outputs.typecheck }}
+          LINT: ${{ needs.check.outputs.lint }}
+          TEST: ${{ needs.check.outputs.test }}
+          BUILD: ${{ needs.check.outputs.build }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          failing=""
+          if [ "$INSTALL" = failure ]; then failing="install"; fi
+          if [ "$TYPECHECK" = failure ]; then failing="${failing:+$failing, }typecheck"; fi
+          if [ "$LINT" = failure ]; then failing="${failing:+$failing, }lint"; fi
+          if [ "$TEST" = failure ]; then failing="${failing:+$failing, }test"; fi
+          if [ "$BUILD" = failure ]; then failing="${failing:+$failing, }build"; fi
+
+          body="$RUNNER_TEMP/upstream-sync-held.md"
+          {
+            echo "The upstream sync is held: official main was not brought into ours, so our main stays as it is."
+            echo
+            if [ "$STATUS" = conflict ]; then
+              echo "**A conflict.** ${REASON:-Merging official main into the sync branch conflicted.}"
+            elif [ -n "$failing" ]; then
+              echo "**A check did not pass:** \`$failing\` on the merge result."
+            elif [ -n "$HOLD" ]; then
+              echo "**Held:** $HOLD."
+            else
+              echo "**The run failed** before the sync merged."
+            fi
+            echo
+            echo "- Sync branch: \`$SYNC_BRANCH\`"
+            if [ -n "$UPSTREAM" ]; then echo "- Official main: \`$UPSTREAM\`"; fi
+            if [ -n "$BASE" ]; then echo "- Our main: \`$BASE\`"; fi
+            echo "- Run: $RUN_URL"
+            if [ "$STATUS" = conflict ]; then
+              echo
+              echo "### Conflicting paths"
+              echo
+              while IFS= read -r path; do
+                if [ -n "$path" ]; then echo "- \`$path\`"; fi
+              done <<< "$CONFLICTS"
+            fi
+            echo
+            echo "### Next step"
+            echo
+            if [ "$STATUS" = conflict ]; then
+              echo "Resolve the conflict keeping both sides' intent, on \`$SYNC_BRANCH\` or on main, then the next run retries the sync."
+            elif [ -n "$failing" ]; then
+              echo "Fix \`$failing\` on \`$SYNC_BRANCH\` (or on main if it fails there too), then the next run checks it again."
+            elif [ -n "$HOLD" ]; then
+              echo "The next run re-checks the sync branch; nothing needs a fix unless the hold repeats."
+            else
+              echo "Read the run, fix what failed, then the next run retries the sync."
+            fi
+            echo
+            echo "This issue is updated by every held run and closed by the run that merges the sync."
+          } > "$body"
+
+          if ! gh label list --limit 1000 --json name --jq '.[].name' | grep -qx "$HOLD_LABEL"; then
+            gh label create "$HOLD_LABEL" --color ededed --description "Held out of the factory loop"
+          fi
+          number=$(gh issue list --state open --limit 1000 --json number,title \
+            --jq ".[] | select(.title == \"$HOLD_TITLE\") | .number" | head -n 1)
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body-file "$body" --add-label "$HOLD_LABEL"
+            echo "Updated the held sync issue #$number"
+          else
+            url=$(gh issue create --title "$HOLD_TITLE" --label "$HOLD_LABEL" --body-file "$body")
+            number=${url##*/}
+            echo "Opened the held sync issue #$number"
+          fi
+          echo "Held report: issue #$number (updated by each held run, closed when the sync merges)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clear the held sync report
+        if: needs.check.outputs.status == 'up-to-date' || needs.merge.outputs.landed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATUS: ${{ needs.check.outputs.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          number=$(gh issue list --state open --limit 1000 --json number,title \
+            --jq ".[] | select(.title == \"$HOLD_TITLE\") | .number" | head -n 1)
+          if [ -z "$number" ]; then
+            echo "No held sync issue to clear"
+            exit 0
+          fi
+          if [ "$STATUS" = up-to-date ]; then
+            what="official main was already in ours"
+          else
+            what="the sync merged"
+          fi
+          gh issue close "$number" --reason completed --comment "$what ($RUN_URL), so this held report is cleared."

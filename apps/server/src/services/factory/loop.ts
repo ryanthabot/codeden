@@ -21,7 +21,7 @@ import { enforceItemBudgets } from "./item-budget";
 import { settleLateStarts } from "./late-start";
 import { briefLessons } from "./lessons";
 import { openPrFiles, scheduleOrder } from "./overlap";
-import { budgetExceeded, localDay, mayBuild, queueOrder } from "./policy";
+import { budgetExceeded, DUE_SOON_HOURS, localDay, mayBuild, queueOrder } from "./policy";
 import { closeReplacedPrs } from "./rebuild";
 import { recoverInfraFailures } from "./recover";
 import { resumeWhenGreen, reviseAfterReverts } from "./revert";
@@ -55,6 +55,74 @@ export interface TickHooks {
  * then the scout), whatever the order the steps run in. Issues held out of the loop (`hold.ts`)
  * are neither taken in nor started; work already under way carries on.
  */
+function checkDueWarnings(ctx: FactoryContext, projectId: string, loop: FactoryLoop): void {
+  if (loop.state === "stopped" || loop.state === "paused" || loop.state === "draining") return;
+  const now = ctx.now();
+  const items = ctx.store.items(projectId);
+  for (const item of items) {
+    const terminal = ["merged", "reverted", "rejected", "failed", "escalated", "ignored"].includes(
+      item.stage,
+    );
+    const noticeId = `factory:due:${item.id}`;
+    const existing = ctx.inbox.find(noticeId);
+    if (terminal || !item.dueAt) {
+      if (existing && existing.status === "open") {
+        try {
+          ctx.inbox.settle(existing, { by: "factory", note: "Work completed or due date cleared" });
+        } catch {
+          try {
+            ctx.inbox.close(existing, "resolved", {
+              note: "Work completed or due date cleared",
+            });
+          } catch {}
+        }
+      }
+      if (!item.dueAt && item.nudges?.due_warned) {
+        ctx.store.updateItem(item.id, (i) => {
+          const { due_warned, ...nudges } = i.nudges ?? {};
+          return { ...i, nudges };
+        });
+      }
+      continue;
+    }
+    if (item.nudges?.due_warned) continue;
+    const due = Date.parse(item.dueAt);
+    if (Number.isNaN(due)) continue;
+    const msUntil = due - now.getTime();
+    const warnMs = DUE_SOON_HOURS * 60 * 60 * 1000;
+    if (msUntil <= warnMs) {
+      const isOverdue = msUntil < 0;
+      ctx.inbox.put({
+        id: noticeId,
+        kind: "message",
+        status: "open",
+        priority: isOverdue ? "high" : "normal",
+        notify: "needs_you",
+        title: isOverdue ? `Overdue: ${item.title}` : `Due soon: ${item.title}`,
+        body: isOverdue
+          ? `This work item is overdue (due ${new Date(due).toLocaleString()}). Warning threshold: ${DUE_SOON_HOURS} hours before due.`
+          : `This work item is due ${new Date(due).toLocaleString()} (warning ${DUE_SOON_HOURS} hours before due).`,
+        projectId,
+        sessionId: null,
+        threadId: null,
+        itemId: item.id,
+        requestId: null,
+        issue: item.issue ?? null,
+        pr: null,
+        automationRunId: null,
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        resolvedAt: null,
+        resolution: null,
+      });
+      ctx.store.updateItem(item.id, (i) => ({
+        ...i,
+        nudges: { ...i.nudges, due_warned: now.toISOString() },
+      }));
+    }
+  }
+}
+
 export async function runTick(
   ctx: FactoryContext,
   projectId: string,
@@ -95,6 +163,7 @@ export async function runTick(
   settleClosedIssues(ctx, project);
   // Records of holds whose label is gone (or whose issue closed) are dropped (`hold.ts`).
   loop = settleHolds(ctx, projectId, loop);
+  checkDueWarnings(ctx, projectId, loop);
   // Sessions that started after their runner left the start unanswered are adopted by the work
   // still waiting for them, or stopped when another took their place (`late-start.ts`), before
   // anything below replaces them.

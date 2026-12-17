@@ -9,8 +9,8 @@ import { classifyCommand, type RiskContext } from "../src/policy/risk";
 
 /**
  * Every part of a command is weighed, and the most severe verdict wins (#627): at Full, a risk the
- * level allows (a force push, a `.env` read, a global install) must not hide a later write outside
- * the worktree, whatever the order of the parts.
+ * level allows (a global install) must not hide a later write outside the worktree, whatever the
+ * order of the parts.
  */
 
 const posix: RiskContext = {
@@ -123,19 +123,22 @@ describe("a risk Full allows doesn't hide a later one it asks about (#627)", () 
 
   it("still approves commands with only Full-allowed risks at Full, and asks at Auto", () => {
     for (const command of [
-      "git push --force origin main",
-      "git push --force origin main && cat .env",
-      "cat .env; npm i -g x; git push --force",
+      "npm i -g x",
       "npm i -g x && rm -rf node_modules && echo hi > /tmp/note.txt",
-      "sudo apt-get install jq; git branch -D old",
-      "(cat .env) | grep KEY; bash -c 'npm i -g x'",
+      "npm i -g x; echo hi > /tmp/note.txt",
+      "sudo apt-get install jq",
+      "bash -c 'npm i -g x'",
     ]) {
       expect(asksAtFull(command), command).toBe(false);
       expect(asksAtAuto(command), command).toBe(true);
     }
-    expect(
-      new ClaudePolicy("full", posix).gate("Bash", { command: "cat .env; npm i -g x" }),
-    ).toEqual({ ask: false });
+    expect(new ClaudePolicy("full", posix).gate("Bash", { command: "npm i -g x" })).toEqual({
+      ask: false,
+    });
+    // A force push and a secrets read are in the dangerous set: Full asks for them too.
+    for (const command of ["git push --force origin main", "cat .env; npm i -g x"]) {
+      expect(asksAtFull(command), command).toBe(true);
+    }
   });
 
   it("finds the write in pipelines, chains, subshells and inline scripts", () => {
@@ -190,8 +193,11 @@ describe("a risk Full allows doesn't hide a later one it asks about (#627)", () 
     expect(asksAtFull("git push --force && rm -rf /c/Users/me/projects", gitBash)).toBe(true);
     expect(asksAtFull("cat .env; rm -rf ~/projects", gitBash)).toBe(true);
     // Only Full-allowed risks: still approved.
-    expect(asksAtFull("git push --force; Get-Content .env", ps)).toBe(false);
-    expect(asksAtFull("git push --force & type .env", cmd)).toBe(false);
+    expect(asksAtFull("npm i -g x; Get-ChildItem", ps)).toBe(false);
+    expect(asksAtFull("npm i -g x & dir", cmd)).toBe(false);
+    // A force push or a secrets read asks at Full on its own too.
+    expect(asksAtFull("git push --force; Get-Content .env", ps)).toBe(true);
+    expect(asksAtFull("git push --force & type .env", cmd)).toBe(true);
   });
 
   it("puts what every level asks about before a write outside the worktree", () => {
@@ -217,7 +223,7 @@ describe("a risk Full allows doesn't hide a later one it asks about (#627)", () 
       "git log --oneline -5 | head; git status",
       "pnpm typecheck && pnpm lint && pnpm test > /tmp/out.log 2>&1; tail -5 /tmp/out.log",
       "rm -rf node_modules dist && pnpm install",
-      "git push --force-with-lease origin HEAD 2>/dev/null; echo done",
+      "git status && git diff --stat",
     ]) {
       expect(asksAtFull(command), command).toBe(false);
     }

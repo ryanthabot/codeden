@@ -49,7 +49,7 @@ function useStageStats(stage: RefObject<FloorStage | null>): string | null {
       drawn = s.drawn;
       at = now;
       setText(
-        `${fps.toFixed(0)} fps · ${s.ms.toFixed(1)} ms/frame · ${s.calls} calls · ${(s.triangles / 1000).toFixed(0)}k tris`,
+        `${fps.toFixed(0)} fps · ${s.rate} fps pace · ${s.ms.toFixed(1)} ms/frame · ${s.calls} calls · ${(s.triangles / 1000).toFixed(0)}k tris`,
       );
     }, 1000);
     return () => window.clearInterval(timer);

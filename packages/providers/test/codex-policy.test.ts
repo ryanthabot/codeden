@@ -58,7 +58,6 @@ describe("Codex requests under CodeDen's policy (§11.2)", () => {
     for (const cmd of [
       "git add -A && git commit -m 'feat: x'",
       "pnpm install",
-      "git push -u origin HEAD",
       "npm ci && npm test",
       "curl -s http://localhost:3000/health",
     ]) {
@@ -82,6 +81,7 @@ describe("Codex requests under CodeDen's policy (§11.2)", () => {
   it("asks the user for what Auto flags as risky, with the classifier's reason", async () => {
     for (const [cmd, action] of [
       ["git push --force origin main", "git_destructive"],
+      ["git push -u origin HEAD", "git_destructive"],
       ["rm -rf /home/me/projects", "outside_worktree"],
       ["cat .env", "secrets"],
       ["npm install -g typescript", "other"],
@@ -104,10 +104,11 @@ describe("Codex requests under CodeDen's policy (§11.2)", () => {
     expect(asked).toBe(true);
   });
 
-  it("under Full asks only for writes outside the worktree", async () => {
-    for (const cmd of ["git push --force origin main", "cat .env", "npm i -g x"]) {
-      expect((await decide(command(cmd), "full")).asked, cmd).toBe(false);
+  it("under Full asks for writes outside the worktree and the dangerous set", async () => {
+    for (const cmd of ["git push --force origin main", "cat .env"]) {
+      expect((await decide(command(cmd), "full")).asked, cmd).toBe(true);
     }
+    expect((await decide(command("npm i -g x"), "full")).asked).toBe(false);
     expect((await decide(command("rm -rf /home/me/projects"), "full")).asked).toBe(true);
   });
 

@@ -94,7 +94,15 @@ export const WorkspaceState = z.object({
   attempts: z.array(z.object({ at: z.string(), result: z.string() })).optional(),
   /** Admission refused before a provider received the request. */
   waiting: z
-    .object({ retryAt: z.string(), reason: z.string(), login: BoxLogin.optional() })
+    .object({
+      retryAt: z.string(),
+      reason: z.string(),
+      /** What CodeDen queued it for, when it did: a free shared turn (`turn`). */
+      code: z.enum(["turn"]).optional(),
+      /** Its place in the line of turns waiting for one (1 is next), with `turn`. */
+      position: z.int().positive().optional(),
+      login: BoxLogin.optional(),
+    })
     .optional(),
   /** The step a start (or resume) is on, while it runs. */
   starting: WorkspaceStarting.optional(),

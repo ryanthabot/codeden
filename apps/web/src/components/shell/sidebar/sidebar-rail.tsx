@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Bot, Inbox, PanelLeftOpen, Search } from "lucide-react";
+import { Bot, Inbox, PanelLeftOpen, Search, Target } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSnapshot } from "@/lib/queries";
@@ -47,6 +47,7 @@ export function SidebarRail({ onExpand }: { onExpand?: () => void } = {}) {
   const openPalette = useUiStore((s) => s.setPaletteOpen);
   const orchestratorActive = useIsActive("/");
   const inboxActive = useIsActive("/inbox");
+  const controlActive = useIsActive("/control");
   const inboxCount = data?.inbox.filter((i) => i.status === "open").length ?? 0;
 
   return (
@@ -82,6 +83,11 @@ export function SidebarRail({ onExpand }: { onExpand?: () => void } = {}) {
                 {inboxCount}
               </span>
             )}
+          </Link>
+        </RailItem>
+        <RailItem label="Control" active={controlActive}>
+          <Link to="/control" aria-label="Control">
+            <Target className="size-4" />
           </Link>
         </RailItem>
       </div>

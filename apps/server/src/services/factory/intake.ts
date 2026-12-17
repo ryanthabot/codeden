@@ -38,6 +38,18 @@ export function candidateWorkKey(title: string): string {
   return `factory:${slugify(title)}`;
 }
 
+function parseDueFromText(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const m = text.match(
+    /(?:due\s*(?:date|by)?|deadline)\s*[:=]\s*(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?)/i,
+  );
+  if (!m?.[1]) return null;
+  const val = m[1];
+  const d = new Date(val.length === 10 ? `${val}T23:59:59.000Z` : val);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString();
+}
+
 /**
  * Whether intake takes an issue in once nothing holds it back: it was opened after the factory
  * was switched on, or labelled for it.
@@ -86,6 +98,7 @@ export async function intakeIssues(
       trust: ok ? "trusted" : "untrusted",
       author: issue.author,
       issue: { number: issue.number, url: issue.url, title: issue.title },
+      dueAt: parseDueFromText(issue.body),
       reason: ok ? null : `Opened by ${by}, who is not a trusted author`,
     });
   }

@@ -3,11 +3,11 @@ import { StartSessionRequest, StartSessionResponse } from "./api";
 import { CheckRounds } from "./checks";
 import { AutonomyLevel, Id, ModelSpeed, ReasoningEffort, Timestamp } from "./common";
 import { InboxItemStatus } from "./entities/inbox";
-import { Session } from "./entities/session";
+import { Session, SessionStatus } from "./entities/session";
 import { UnpushedWork } from "./execution";
 import { UserInput } from "./input";
-import { ConflictRecord, NoticeTarget } from "./orchestration";
-import { ConflictDecision } from "./work";
+import { ConflictRecord, NoticeTarget, SendOnceRecord, SendOnceRecordPart } from "./orchestration";
+import { ConflictDecision, WorkProgress } from "./work";
 
 /** HTTP shapes for the orchestrator and PM chats, notices and conflicts (`/api/orchestration`). */
 
@@ -169,13 +169,20 @@ export type ArchiveSessionResponse = z.infer<typeof ArchiveSessionResponse>;
 
 /** ── Send once (control page): split a multi-project instruction, preview, then send. ── */
 
+/** Longest pasted instruction the preview accepts. */
+export const SEND_ONCE_TEXT_MAX = 100_000;
+/** Most parts one send starts (each part is one session). */
+export const SEND_ONCE_PARTS_MAX = 50;
+/** Longest single part (one session's first message). */
+export const SEND_ONCE_PART_MAX = 20_000;
+
 export const SendOncePreviewPart = z.object({
   projectId: Id.nullable(),
   projectName: z.string().nullable(),
   text: z.string(),
-  title: z.string().nullable().optional(),
+  title: z.string().nullable(),
   assigned: z.boolean(),
-  reason: z.string().nullable().optional(),
+  reason: z.string().nullable(),
 });
 export type SendOncePreviewPart = z.infer<typeof SendOncePreviewPart>;
 
@@ -188,37 +195,93 @@ export const SendOncePreview = z.object({
 export type SendOncePreview = z.infer<typeof SendOncePreview>;
 
 export const PreviewSendOnceRequest = z.object({
-  text: z.string().min(1),
+  text: z.string().trim().min(1).max(SEND_ONCE_TEXT_MAX),
 });
 export type PreviewSendOnceRequest = z.infer<typeof PreviewSendOnceRequest>;
 
+/** A part as edited in the preview, sent back with `POST .../send-once`. */
 export const SendOncePart = z.object({
   projectId: Id.nullable(),
   projectName: z.string().nullable().optional(),
-  text: z.string().min(1),
-  title: z.string().nullable().optional(),
+  text: z.string().trim().min(1).max(SEND_ONCE_PART_MAX),
+  title: z.string().trim().min(1).max(200).nullable().optional(),
 });
 export type SendOncePart = z.infer<typeof SendOncePart>;
+export type SendOncePartInit = z.input<typeof SendOncePart>;
 
 export const SendOnceRequest = z.object({
   previewId: Id,
-  parts: z.array(SendOncePart),
+  parts: z.array(SendOncePart).min(1).max(SEND_ONCE_PARTS_MAX),
 });
 export type SendOnceRequest = z.infer<typeof SendOnceRequest>;
 
+/**
+ * What one part came back as: `started` (a session, `sessionId` set), `queued` (behind other
+ * work, `sessionId` set), `conflict` (matching work is running; `conflictId` is the inbox
+ * item that resolves it), `failed` or `skipped` (nothing started; `error` says why). Parts
+ * with no project are not items: they are returned in `unassigned`, flagged, never guessed.
+ */
 export const SendOnceResultItem = z.object({
-  projectId: Id.nullable(),
-  projectName: z.string().nullable().optional(),
-  sessionId: Id.nullable().optional(),
-  status: z.enum(["started", "conflict", "failed", "skipped"]),
-  error: z.string().nullable().optional(),
-  link: z.string().nullable().optional(),
+  projectId: Id,
+  projectName: z.string().nullable(),
+  sessionId: Id.nullable(),
+  conflictId: Id.nullable(),
+  status: z.enum(["started", "queued", "conflict", "failed", "skipped"]),
+  error: z.string().nullable(),
+  /** `/sessions/<id>`, `/inbox?item=<id>` or null. */
+  link: z.string().nullable(),
 });
 export type SendOnceResultItem = z.infer<typeof SendOnceResultItem>;
 
 export const SendOnceResult = z.object({
   previewId: Id,
+  /** The persisted send the parts are tracked under (`GET .../send-once/:batchId`). */
+  batchId: Id,
   items: z.array(SendOnceResultItem),
-  unassigned: z.array(z.object({ text: z.string(), reason: z.string().nullable().optional() })),
+  unassigned: z.array(z.object({ text: z.string(), reason: z.string().nullable() })),
 });
 export type SendOnceResult = z.infer<typeof SendOnceResult>;
+
+/**
+ * Where a sent part stands now: `queued` / `running` / `needs_you` (a question or approval
+ * waits) mirror its session, `conflict` waits on the owner in the inbox, `unassigned` had no
+ * project picked, and `done` / `failed` / `stopped` are its end states.
+ */
+export const SendOncePartStatus = z.enum([
+  "unassigned",
+  "queued",
+  "running",
+  "needs_you",
+  "conflict",
+  "done",
+  "failed",
+  "stopped",
+]);
+export type SendOncePartStatus = z.infer<typeof SendOncePartStatus>;
+
+/**
+ * A part with its live state, read from its session (or its resolved conflict) when a send is
+ * listed: `sessionStatus` and `progress` are null in the stored record, which carries only
+ * what was recorded at send time.
+ */
+export const SendOnceTrackedPart = SendOnceRecordPart.extend({
+  status: SendOncePartStatus,
+  /** The part's session status now; null without a session. */
+  sessionStatus: SessionStatus.nullable(),
+  /** The session's latest `report_progress`, when it has one. */
+  progress: WorkProgress.nullable(),
+  /** `/sessions/<id>`, `/inbox?item=<id>` or null for an unassigned part. */
+  link: z.string().nullable(),
+});
+export type SendOnceTrackedPart = z.infer<typeof SendOnceTrackedPart>;
+
+/**
+ * A sent instruction (`SendOnceRecord`) with live per-part progress: `in_progress` while any
+ * assigned part is still queued, running, waiting on the owner or in conflict; `done` once
+ * every assigned part finished. Unassigned parts are flagged and don't hold the send open.
+ */
+export const SendOnceTrackedRecord = SendOnceRecord.extend({
+  status: z.enum(["in_progress", "done"]),
+  parts: z.array(SendOnceTrackedPart),
+});
+export type SendOnceTrackedRecord = z.infer<typeof SendOnceTrackedRecord>;

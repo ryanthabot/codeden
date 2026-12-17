@@ -94,6 +94,7 @@ function starterLine(session: PromptSession): string | null {
 export function agentPrompt(session: PromptSession, project: PromptProject): string {
   const lines = [
     "- Keep going until the task is done. When a detail is open (naming, structure, approach, test strategy, a choice between reasonable designs), pick what fits the brief and the project's conventions, note the assumption, and carry on. Don't ask about things you can decide yourself, check in the code, or easily change later.",
+    "- Prefer a small script in your workspace over a long shell one-liner: short commands that only read run without approval, while a long one-liner that mixes reads and writes asks, and is harder to review. Write the script to a file and run it.",
     permissionLine(session),
     ...gitLines(session, project),
     `- Ask with \`ask_user\` only for a decision that is the user's to make: ${USER_DECISIONS}. First do everything that doesn't depend on the answer, then ask one question with your recommended option first.`,

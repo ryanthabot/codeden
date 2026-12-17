@@ -36,6 +36,7 @@ import {
 import type { AutomationPort, GithubPort } from "./orchestration/ports";
 import { Checkout } from "./preview/checkout";
 import { FactoryPreviews } from "./preview/preview";
+import { ProjectGroupsService } from "./project-groups/project-groups-service";
 import { ProjectService } from "./projects/project-service";
 import { ProjectRedetector } from "./projects/redetector";
 import { ProviderHistoryService } from "./providers/history";
@@ -61,11 +62,13 @@ import { SessionRepo } from "./sessions/repo";
 import { SessionService } from "./sessions/session-service";
 import { StartSlots } from "./sessions/start-slots";
 import { StorageMeter } from "./sessions/storage-meter";
+import { resolveTurnLimit, TurnSlots } from "./sessions/turn-slots";
 import { UnwatchedApprovals, type UnwatchedApprovalsDeps } from "./sessions/unwatched-approvals";
 import { WorktreeCleanup, type WorktreeCleanupDeps } from "./sessions/worktree-cleanup";
 import { ClaudeSdkService } from "./setup/claude-sdk";
 import { SetupService } from "./setup/setup-service";
 import { execLocate, type Locate } from "./setup/tool-lookup";
+import { availableMemory } from "./system-usage";
 import { CliUpdateService } from "./updates/cli-updates";
 import { DesktopUpdateService } from "./updates/desktop";
 import { notesSources, updateRegistry } from "./updates/registry";
@@ -84,6 +87,11 @@ export interface ServicesOptions {
   store: EventStore;
   settings: SettingsStore;
   paths: HomePaths;
+  /**
+   * CodeDen's install token (§15): text an agent writes that leaves the app through GitHub is
+   * redacted against it, as transcript export already is.
+   */
+  installToken?: string;
   /** The home runner: provider detection, utility jobs, orchestrator and PMs. */
   runner: RunnerPort;
   /** Routes each session to its own runner (`docs/remote-runners.md` §8); default: `runner`. */
@@ -142,6 +150,8 @@ export interface ServicesOptions {
   autoRetry?: Pick<AutoRetryDeps, "delaysMs" | "usageMarginMs">;
   /** How many sessions may open at once per runner (#5); the machine's size by default. */
   parallelStarts?: number;
+  /** Free memory for the shared turn limit (tests pin it; default: the OS's available memory). */
+  availableMemory?: () => Promise<number>;
   log?: (message: string) => void;
 }
 
@@ -164,6 +174,8 @@ export interface AppServices {
   redetector: ProjectRedetector;
   sessionRepo: SessionRepo;
   sessions: SessionService;
+  /** The shared pool of running turns across every project (issue #4). */
+  turnSlots: TurnSlots;
   /** The queued-message tray: list, edit, delete and send-now. */
   queue: QueueService;
   lifecycle: SessionLifecycle;
@@ -196,6 +208,8 @@ export interface AppServices {
   agentConfig: AgentConfigService;
   /** Orchestrator and PM sessions, digests, notices, conflicts (§8). */
   orchestration: OrchestrationService;
+  /** The owner's project groups and the cross-project plans planned from them (control page). */
+  projectGroups: ProjectGroupsService;
   /** GitHub connection, issue/PR sync, PRs and evidence (§9). */
   github: GithubService;
   /** Usage and cost reports, budgets and rate limits (§12.6). */
@@ -233,6 +247,14 @@ export function createServices(opts: ServicesOptions): AppServices {
   // utility jobs yield to them while the machine is busy (#5).
   const startSlots = new StartSlots(opts.parallelStarts);
   const homeSlots = () => startSlots.busy(opts.runner.runnerId() ?? "home");
+  // One pool of running turns for the whole server, shared by every project (issue #4): its
+  // size and memory reserve are read from the settings on each admission, so a change applies
+  // to the next turn.
+  const turnSlots = new TurnSlots({
+    limit: () => resolveTurnLimit(opts.settings.get().sessions.maxConcurrentTurns),
+    availableMemory: opts.availableMemory ?? availableMemory,
+    reserveBytes: () => opts.settings.get().sessions.memoryReserveGb * 1024 ** 3,
+  });
   const utility =
     opts.utility ??
     new ProviderUtilityService({
@@ -299,6 +321,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     sandboxes,
     tokenSaver: () => opts.settings.get().tokenSaver,
     startSlots,
+    turnSlots,
     log: opts.log,
   });
   // Before the session service: a start in a project the start-up check hasn't reached checks it.
@@ -324,6 +347,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     utility,
     sandboxes,
     projectChecks: redetector,
+    turnSlots,
   });
   const checksLoop = new ChecksLoop({
     db: opts.db,
@@ -349,6 +373,12 @@ export function createServices(opts: ServicesOptions): AppServices {
     artifacts,
     providers: (sessionId) => runners.forSession(sessionId).providers(),
   });
+  const projectGroups = new ProjectGroupsService({
+    db: opts.db,
+    store: opts.store,
+    projects,
+    sessions,
+  });
   const lifecycle = new SessionLifecycle({
     db: opts.db,
     store: opts.store,
@@ -357,6 +387,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     settings: opts.settings,
     utility,
     tokens: mcpTokens,
+    turnSlots,
     ...(opts.presence ? { presence: opts.presence } : {}),
     log: opts.log,
   });
@@ -372,6 +403,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     exec,
     secrets: opts.secrets,
     home: opts.paths.home,
+    installToken: opts.installToken,
     git: gitBroker,
     ...opts.github,
     log: opts.log,
@@ -418,6 +450,16 @@ export function createServices(opts: ServicesOptions): AppServices {
     billing: async () => (setup.lastStatus ? billingFromSetup(setup.lastStatus) : {}),
     log: opts.log,
   });
+  const autoRetry = new AutoRetry({
+    db: opts.db,
+    store: opts.store,
+    repo: sessionRepo,
+    inbox,
+    settings: () => opts.settings.get(),
+    send: (id, input) => sessions.send(id, { input, whenBusy: "queue" }, "codeden"),
+    ...opts.autoRetry,
+    log: opts.log,
+  });
   const orchestration = new OrchestrationService({
     db: opts.db,
     store: opts.store,
@@ -428,6 +470,8 @@ export function createServices(opts: ServicesOptions): AppServices {
     settings: opts.settings,
     runner: opts.runner,
     artifacts,
+    // A usage limit's switch and the automatic retry never continue one failed turn twice.
+    continuations: autoRetry,
     github: opts.orchestration?.github ?? new GithubServicePort(github),
     trustedAuthors,
     automation: opts.orchestration?.automation ?? automations,
@@ -435,6 +479,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     // The factory is created below; a role's fallback and the digest ask it when needed.
     readyProviders: async () =>
       (await factory.providerChoices()).flatMap((c) => (c.runnable ? [c.id] : [])),
+    providerMessage: (id) => factory.providerRunnable(id).message,
     factoryLoop: (projectId) => factory.loopSummary(projectId),
     options: opts.orchestration,
     log: opts.log,
@@ -506,6 +551,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     redetector,
     sessionRepo,
     sessions,
+    turnSlots,
     queue,
     lifecycle,
     recovery: new SessionRecovery({
@@ -598,16 +644,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     }),
     providerHistory,
     checksLoop,
-    autoRetry: new AutoRetry({
-      db: opts.db,
-      store: opts.store,
-      repo: sessionRepo,
-      inbox,
-      settings: () => opts.settings.get(),
-      send: (id, input) => sessions.send(id, { input, whenBusy: "queue" }, "codeden"),
-      ...opts.autoRetry,
-      log: opts.log,
-    }),
+    autoRetry,
     configFiles: new ConfigFiles({
       projects,
       home: userHome,
@@ -627,6 +664,7 @@ export function createServices(opts: ServicesOptions): AppServices {
     }),
     github,
     orchestration,
+    projectGroups,
     automations,
     userHome,
     questions,

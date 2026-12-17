@@ -330,6 +330,7 @@ export const CHECK_LABEL: Record<MergeCheckName, string> = {
   ui_evidence: "Screenshots",
   size: "Size",
   protected_paths: "Protected areas",
+  owner_comment: "Owner comments",
 };
 
 export const CHECK_HELP: Record<MergeCheckName, string> = {
@@ -342,4 +343,5 @@ export const CHECK_HELP: Record<MergeCheckName, string> = {
   ui_evidence: "UI changes have screenshots attached.",
   size: "Small enough for the factory.",
   protected_paths: "Touches no protected area from the vision or the limits.",
+  owner_comment: "No newer owner comment on the issue or PR.",
 };

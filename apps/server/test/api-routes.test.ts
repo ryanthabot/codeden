@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ClaudeSdkStatus,
+  ControlModelScores,
+  ControlSummary,
   FsListResponse,
   InboxCounts,
   ReorderProjectsResponse,
@@ -82,7 +84,29 @@ describe("api routes", () => {
     expect((await call("GET", "/sessions/nope")).status).toBe(404);
   });
 
-  it("fails a start cleanly when no runner is available and raises an inbox item", async () => {
+  it("serves the control page's daily summary", async () => {
+    const res = await call("GET", "/control/summary");
+    expect(res.status).toBe(200);
+    const summary = ControlSummary.parse(res.json());
+    expect(summary.day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    // Nothing has happened yet: the page shows its explicit empty state.
+    expect(summary.projects).toEqual([]);
+  });
+
+  it("serves the control model scores, empty on a fresh server", async () => {
+    const empty = ControlModelScores.parse((await call("GET", "/control/model-scores")).json());
+    expect(empty).toMatchObject({
+      days: 30,
+      finished: 0,
+      projects: 0,
+      builders: [],
+      reviewers: [],
+    });
+    expect((await call("GET", "/control/model-scores?days=7")).json()).toMatchObject({ days: 7 });
+    expect((await call("GET", "/control/model-scores?days=14")).status).toBe(400);
+  });
+
+  it("keeps a start waiting in the queue when no runner is available", async () => {
     const folder = join(home, "user", "work", "app");
     const project = (
       await call("POST", "/projects", { source: { type: "local", path: folder } })
@@ -97,14 +121,14 @@ describe("api routes", () => {
     if (start.status !== "started") throw new Error("expected started");
     await server.services.sessions.launching.get(start.sessionId);
     const detail = SessionDetail.parse((await call("GET", `/sessions/${start.sessionId}`)).json());
-    expect(detail.session.status).toBe("failed");
+    // #27: a runner that isn't connected yet takes no new work; the start waits, with backoff,
+    // instead of failing, and starts once it is ready.
+    expect(detail.session.status).toBe("queued");
     expect(detail.session.provider).toBe("claude");
+    expect(detail.session.workspace?.waiting?.reason).toContain("runner");
+    // Nothing failed, so nothing was raised.
     const counts = InboxCounts.parse((await call("GET", "/inbox/counts")).json());
-    expect(counts).toMatchObject({ open: 1, byKind: { run_failed: 1 } });
-    const [item] = (await call("GET", "/inbox")).json() as Array<{ id: string }>;
-    const dismissed = await call("POST", `/inbox/${item?.id}/resolve`, { status: "dismissed" });
-    expect(dismissed.json()).toMatchObject({ status: "dismissed" });
-    expect(InboxCounts.parse((await call("GET", "/inbox/counts")).json()).open).toBe(0);
+    expect(counts.open).toBe(0);
   });
 
   it("pins and reorders projects, and rejects an incomplete order", async () => {

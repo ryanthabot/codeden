@@ -10,6 +10,7 @@ import type {
 } from "@codeden/contracts";
 import { badRequest, errorMessage } from "../errors";
 import { type FactoryContext, raiseInbox } from "./context";
+import { redactDetail } from "./redact";
 import { isFactorySession } from "./sessions";
 
 /**
@@ -27,6 +28,7 @@ export const DECISION_INBOX_PREFIX = "inbox:factory-decision:";
 export const UNATTENDED_ANSWER = [
   "Not asked: this project runs as a dark factory, so nobody is watching to answer. Decide yourself:",
   "- Follow the project vision. It wins over the current code: when the code doesn't match the vision (a different stack or architecture, say), the work that brings it in line comes first, as its own item, and work that would be thrown away by it waits.",
+  "- Check the project's decision files first (its vision, `.codeden/notes.md`, docs): a settled question is not asked again, and a recorded decision is followed instead of re-raising it.",
   "- Stay inside the vision's scope and the factory's limits, and prefer the smaller, reversible option.",
   "Then call `factory_record_decision` with the question, what you decided and why, so the user can review and override it later, and carry on.",
   "Set `needsHuman: true` only for a protected area, a vision that is missing or contradicts itself, or something irreversible outside the code (deploys, releases, data, money). That flags it for the user without waiting: skip only the work that depends on it.",
@@ -103,6 +105,16 @@ export async function answerProviderQuestion(
   }
 }
 
+/** Normalize a factory question for repeat detection (case, whitespace, trailing punctuation). */
+export function normalizeFactoryQuestion(text: string): string {
+  return text
+    .replace(/\\s+/g, " ")
+    .trim()
+    .toLowerCase()
+    .replace(/[.?!,:;]+$/g, "")
+    .trim();
+}
+
 /**
  * `factory_record_decision`: put a factory decision in front of the user (the inbox and the
  * daily digest). Also used for the PM's size allowances.
@@ -115,7 +127,24 @@ export function recordDecision(
   if (!by.projectId) {
     throw badRequest("Only a project's sessions record factory decisions", "no_project");
   }
+  // The text is agent-written and may quote code, logs or a config with a token in it: the
+  // inbox item is stored and the digest shows it, so redact before either sees it.
+  const question = redactDetail(req.question);
+  const decision = redactDetail(req.decision);
+  const reasoning = redactDetail(req.reasoning);
+  const normalized = normalizeFactoryQuestion(req.question);
+  const existing = existingDecisionItem(ctx, by.projectId, normalized);
+  if (existing) {
+    const resolution = existing.resolution as { answer?: unknown } | null;
+    const settled =
+      existing.status === "resolved" && !!resolution && "answer" in (resolution ?? {});
+    return {
+      inboxItemId: existing.id,
+      message: settled ? "Already settled by your answer" : "Already recorded",
+    };
+  }
   const id = `${DECISION_INBOX_PREFIX}${randomUUID()}`;
+  const session = by.sessionId ? ctx.repo.find(by.sessionId)?.session : undefined;
   raiseInbox(ctx, {
     id,
     kind: "message",
@@ -124,18 +153,24 @@ export function recordDecision(
     priority: req.needsHuman ? "high" : "low",
     projectId: by.projectId,
     sessionId: by.sessionId,
-    title: `${req.needsHuman ? "Factory needs you" : "Factory decided"}: ${oneLine(req.question, 120)}`,
+    issue: session?.issue ?? null,
+    title: `${req.needsHuman ? "Factory needs you" : "Factory decided"}: ${oneLine(question, 120)}`,
     body: [
-      `**Question:** ${req.question}`,
+      `**Question:** ${question}`,
       "",
-      `**Decision:** ${req.decision}`,
+      `**Decision:** ${decision}`,
       "",
-      `**Why:** ${req.reasoning}`,
+      `**Why:** ${reasoning}`,
       "",
       req.needsHuman
         ? "The factory carried on with everything that doesn't depend on this. Reply in the session, or change the vision, to settle it."
         : "Nothing waited on you. To change it, tell the project manager or edit the vision.",
     ].join("\n"),
+    decision: {
+      question: req.question,
+      recommendation: req.decision,
+      options: req.options ?? [],
+    },
   });
   return {
     inboxItemId: id,
@@ -143,6 +178,22 @@ export function recordDecision(
       ? "Recorded and flagged for the user. Don't wait: carry on with the work that doesn't depend on it."
       : "Recorded. Carry on.",
   };
+}
+
+function existingDecisionItem(
+  ctx: FactoryContext,
+  projectId: string,
+  normalized: string,
+): import("@codeden/contracts").InboxItem | undefined {
+  const items: import("@codeden/contracts").InboxItem[] = [];
+  for (const status of ["open", "resolved", "dismissed"] as const) {
+    items.push(...ctx.inbox.list({ projectId, status }));
+  }
+  return items.find((i) => {
+    if (!i.id.startsWith(DECISION_INBOX_PREFIX)) return false;
+    const q = i.decision?.question ?? "";
+    return q !== "" && normalizeFactoryQuestion(q) === normalized;
+  });
 }
 
 function oneLine(text: string, max: number): string {

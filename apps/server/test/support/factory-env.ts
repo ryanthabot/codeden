@@ -133,6 +133,11 @@ export function createFactoryEnv(
      * midnight. A test that already fakes `Date` (`vi.useFakeTimers`) keeps its own clock.
      */
     startAt?: Date;
+    /**
+     * What the factory's exec runs (the audit): a test scripts its output and exit code. Every
+     * call is still recorded in `execs`; by default it exits 0 with no output.
+     */
+    exec?: Exec;
   } = {},
 ): FactoryEnv {
   // Before anything is stamped: the project, its events and every session run on this clock.
@@ -144,10 +149,12 @@ export function createFactoryEnv(
   const inbox = new InboxService(db.db, store, () => async () => {});
   const settings = new SettingsStore(join(dir, "settings.json"));
   const execs: FactoryEnv["execs"] = [];
-  const exec: Exec = async (command, args, opts): Promise<ExecResult> => {
-    execs.push({ command, args, cwd: opts?.cwd });
+  const scripted = opts.exec;
+  const exec: Exec = async (command, args, o): Promise<ExecResult> => {
+    execs.push({ command, args, cwd: o?.cwd });
     // Like spawning a real process: a working directory that doesn't exist can't start.
-    if (opts?.cwd && !existsSync(opts.cwd)) throw new Error(`spawn ${command} ENOENT`);
+    if (o?.cwd && !existsSync(o.cwd)) throw new Error(`spawn ${command} ENOENT`);
+    if (scripted) return scripted(command, args, o);
     return { code: 0, stdout: "", stderr: "", notFound: false, timedOut: false, path: null };
   };
   const projects = new ProjectService({ db: db.db, store, exec, projectsDir: dir });

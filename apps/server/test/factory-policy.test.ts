@@ -4,6 +4,7 @@ import {
   type MergeCheck,
   type ProviderInfo,
   type ReviewVerdict,
+  type Session,
   SetAutonomyModeRequest,
 } from "@codeden/contracts";
 import { describe, expect, it } from "vitest";
@@ -21,7 +22,9 @@ import {
   shouldPause,
 } from "../src/services/factory/policy";
 import { pickReviewer } from "../src/services/factory/reviewer-choice";
+import { busySlots } from "../src/services/factory/slots";
 import { parseVision, VISION_TEMPLATE } from "../src/services/factory/vision";
+import { sampleSession } from "./helpers";
 
 const limits = FactoryLimits.parse({
   maxConcurrentSessions: 2,
@@ -287,12 +290,35 @@ describe("factory policy (§10.1)", () => {
   });
 });
 
+describe("factory agent slots", () => {
+  it("don't count a session queued for a shared turn as holding a project slot", () => {
+    const queued: Session = {
+      ...sampleSession,
+      id: "queued",
+      status: "queued",
+      workspace: {
+        waiting: {
+          code: "turn",
+          reason: "Waiting for a free turn (1 running): next in line",
+          retryAt: new Date().toISOString(),
+        },
+      },
+    };
+    const ctx = {
+      sessions: { list: () => [{ ...sampleSession, id: "running" }, queued] },
+      slots: { wokenThisTick: () => new Set<string>() },
+    } as unknown as Parameters<typeof busySlots>[0];
+    expect(busySlots(ctx, "p-1")).toBe(1);
+  });
+});
+
 describe("merge checks (§10.1 step 4)", () => {
   it("pass when CI, review, tests, security and size are green", () => {
     const r = checks();
     expect(r.outcome).toBe("pass");
     expect(Object.fromEntries(r.checks.map((c) => [c.name, c.state]))).toEqual({
       protected_paths: "pass",
+      owner_comment: "pass",
       size: "pass",
       ci: "pass",
       review: "pass",

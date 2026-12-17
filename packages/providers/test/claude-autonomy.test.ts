@@ -109,7 +109,8 @@ function open(sdk: ReturnType<typeof stubSdk>, opts: Partial<SessionOptions> = {
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 20));
-const forcePush = { command: "git push --force" };
+/** Risky in the worktree at Auto, allowed at Full: what Full should stop asking about. */
+const riskyInstall = { command: "npm i -g x" };
 const writeOutside = { file_path: outside, content: "x" };
 
 describe("Claude autonomy changes on a live session", () => {
@@ -118,11 +119,11 @@ describe("Claude autonomy changes on a live session", () => {
     const { session, preToolUse, permission, approvals } = open(sdk);
     await session.send({ text: "go", attachments: [] });
 
-    expect(await preToolUse("Bash", forcePush)).toBe("ask");
+    expect(await preToolUse("Bash", riskyInstall)).toBe("ask");
     await session.setAutonomy("full");
     expect(sdk.modes).toEqual(["bypassPermissions"]);
-    expect(await preToolUse("Bash", forcePush)).toBe("none");
-    expect(await permission("Bash", forcePush)).toMatchObject({ behavior: "allow" });
+    expect(await preToolUse("Bash", riskyInstall)).toBe("none");
+    expect(await permission("Bash", riskyInstall)).toMatchObject({ behavior: "allow" });
     expect(approvals()).toHaveLength(0);
 
     // Writes outside the worktree and temp still ask.
@@ -139,7 +140,7 @@ describe("Claude autonomy changes on a live session", () => {
     await session.send({ text: "go", attachments: [] });
 
     let answered: PermissionResult | undefined;
-    void permission("Bash", forcePush).then((r) => {
+    void permission("Bash", riskyInstall).then((r) => {
       answered = r;
     });
     await settle();
@@ -148,7 +149,7 @@ describe("Claude autonomy changes on a live session", () => {
     await session.setAutonomy("full");
     await settle();
     expect(answered).toBeUndefined();
-    expect(await permission("Bash", { command: "git push -f origin main" })).toMatchObject({
+    expect(await permission("Bash", { command: "npm i -g y" })).toMatchObject({
       behavior: "allow",
     });
     expect(approvals()).toHaveLength(1);
@@ -175,7 +176,7 @@ describe("Claude autonomy changes on a live session", () => {
     await session.setAutonomy("full");
     expect(sdk.modes).toEqual(["acceptEdits"]);
     // CodeDen's policy still follows the new level.
-    expect(await preToolUse("Bash", forcePush)).toBe("none");
+    expect(await preToolUse("Bash", riskyInstall)).toBe("none");
   });
 
   it("leaves plan mode alone and starts a restarted query with the new level", async () => {

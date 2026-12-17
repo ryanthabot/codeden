@@ -45,9 +45,12 @@ describe("OpenCode policy", () => {
     expect(p.decide(other("webfetch", ["https://example.com"]))).toEqual({ kind: "allow" });
   });
 
-  it("full: only writes outside the worktree ask; secrets reads still ask", () => {
+  it("full: only writes outside the worktree and the dangerous set ask", () => {
     const p = policy("full");
-    expect(p.decide(shell("git push --force"))).toEqual({ kind: "allow" });
+    expect(p.decide(shell("git push --force"))).toMatchObject({
+      kind: "ask",
+      action: "git_destructive",
+    });
     expect(p.decide(edit(path.resolve("/etc/hosts")))).toMatchObject({
       action: "outside_worktree",
     });

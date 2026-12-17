@@ -234,6 +234,7 @@ export const inboxItems = sqliteTable(
     requestId: text("request_id"),
     issue: json<GitHubIssueRef>("issue"),
     pr: json<GitHubPrRef>("pr"),
+    decision: json<import("@codeden/contracts").InboxDecision>("decision"),
     automationRunId: text("automation_run_id"),
     /** How many times it happened (`InboxItem.attempts`): a failed run counts each retry. */
     attempts: integer("attempts").notNull().default(1),

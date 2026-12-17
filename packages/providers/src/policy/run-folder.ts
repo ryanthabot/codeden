@@ -2,6 +2,7 @@ import { mostSevere, type RiskAssessment } from "./assessment";
 import { binName, CD, unwrap } from "./command-words";
 import { moveTo } from "./locations";
 import { isUnknownDir, type PathContext, pathApi } from "./paths";
+import { powershellRead } from "./powershell-reads";
 import { programDenial } from "./read-only";
 import { matchesLong } from "./read-only-options";
 import { findPaths } from "./search-runs";
@@ -161,7 +162,11 @@ export function folderRisk(cmd: SimpleCommand, ctx: PathContext): RiskAssessment
   if (tokens.length === 0) return undefined;
   const bin = binName(tokens[0]);
   if (NAVIGATION.has(bin)) return undefined;
-  const reads = programDenial(bin, tokens.slice(1)) === undefined;
+  // PowerShell's reading cmdlets (with reading script blocks) first; the read-only allowlist after.
+  const powershell = powershellRead(cmd);
+  const reads =
+    powershell === "reads" ||
+    (powershell === "unknown" && programDenial(bin, tokens.slice(1)) === undefined);
   const risks = runFolders(cmd, ctx).flatMap((dir) => runsInRisk(dir, reads, ctx) ?? []);
   return risks.length > 0 ? mostSevere(risks) : undefined;
 }

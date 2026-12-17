@@ -4,7 +4,10 @@ import {
   ClaudeSdkStatus,
   CliUpdateStatus,
   CompactSessionResponse,
+  ControlSummary,
   CreateProjectResponse,
+  CrossProjectPlanResponse,
+  CrossProjectPlansResponse,
   DiffResult,
   DisconnectGithubResponse,
   DismissInboxResponse,
@@ -16,10 +19,12 @@ import {
   GitStatusResponse,
   HandoffSessionResponse,
   HideProviderHistoryResponse,
+  InboxAnswersResponse,
   InboxItem,
   LoginCommandResponse,
   Project,
   ProjectChecksResponse,
+  ProjectGroupResponse,
   ProjectModelsResponse,
   ProviderHistoryResponse,
   RefreshModelsResponse,
@@ -53,6 +58,7 @@ import {
 } from "@codeden/contracts";
 import { httpAutomationsApi } from "./automations-api";
 import type { CodeDenClient, SendMode } from "./client";
+import { httpControlApi } from "./control-api";
 import { httpFactoryApi } from "./factory-api";
 import { createFetcher } from "./http";
 import {
@@ -183,6 +189,8 @@ export function createHttpClient(origin: string, opts: HttpClientOptions = {}): 
         DismissInboxResponse.parse(v),
       ),
     restoreInbox: (ids) => post("/inbox/restore", { ids }, (v) => RestoreInboxResponse.parse(v)),
+    answerInbox: (answers) =>
+      post("/inbox/answers", { answers }, (v) => InboxAnswersResponse.parse(v)),
 
     createProject: (input) => post("/projects", input, (v) => CreateProjectResponse.parse(v)),
     updateProject: (id, patch) =>
@@ -207,8 +215,26 @@ export function createHttpClient(origin: string, opts: HttpClientOptions = {}): 
     async archiveProject(id) {
       await call("DELETE", `/projects/${enc(id)}`);
     },
+    createProjectGroup: (input) =>
+      post("/project-groups", input, (v) => ProjectGroupResponse.parse(v).group),
+    updateProjectGroup: (id, patch) =>
+      call(
+        "PATCH",
+        `/project-groups/${enc(id)}`,
+        patch,
+        (v) => ProjectGroupResponse.parse(v).group,
+      ),
+    async deleteProjectGroup(id) {
+      await call("DELETE", `/project-groups/${enc(id)}`);
+    },
+    planCrossProject: (id, input) =>
+      post(`/project-groups/${enc(id)}/plan`, input, (v) => CrossProjectPlanResponse.parse(v).plan),
+    getProjectGroupPlans: (id) =>
+      get(`/project-groups/${enc(id)}/plans`, (v) => CrossProjectPlansResponse.parse(v).plans),
     automations: httpAutomationsApi(http),
     factory: httpFactoryApi(http),
+    controlSummary: () => get("/control/summary", (v) => ControlSummary.parse(v)),
+    control: httpControlApi(http),
 
     updateSettings: (patch) => call("PATCH", "/settings", patch, (v) => Settings.parse(v)),
     secrets: httpSecretsApi(http),

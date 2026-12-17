@@ -1,4 +1,10 @@
-import type { ProviderInfo, ProviderSwitchData, ReasoningEffort } from "@codeden/contracts";
+import type {
+  ProviderInfo,
+  ProviderSwitchData,
+  QueueSender,
+  ReasoningEffort,
+  UserInput,
+} from "@codeden/contracts";
 import { localDateTime } from "../automations/cron";
 import { findModel } from "../providers/model-choice";
 import { modelTrainingOf } from "../providers/model-data-policy";
@@ -16,8 +22,9 @@ export interface RoleFallback {
   /** The model it ran there; null or absent: that provider's default. */
   homeModel?: string | null;
   /**
-   * When `home`'s limit resets. Null: the provider didn't say, so the role stays on the fallback
-   * until its provider setting is changed.
+   * When the role may go back to `home`: the reset of the limit that moved it away or, for an
+   * unavailable endpoint (`cause`), the end of its skip. Null: no time known, so the role stays
+   * on the fallback until its provider setting is changed.
    */
   until: string | null;
   /**
@@ -27,7 +34,33 @@ export interface RoleFallback {
    * provider-wide limit).
    */
   limited: Record<string, string>;
+  /**
+   * Why the role left `home`: its usage limit, or an endpoint that was unavailable. Absent: a
+   * usage limit (metadata from before this was recorded). It follows `until`, so the move-back
+   * notice says what actually happened.
+   */
+  cause?: RoleFallbackCause;
 }
+
+/**
+ * A role's failed turn message waiting for every model's limit to reset (`RoleLimitSwitch`),
+ * kept with its session's start metadata: the timer lives in memory, but a restart reads this
+ * and tries the message again instead of dropping it.
+ */
+export interface LimitWait {
+  /** The message to send again; null: there was none to keep. */
+  first: { input: UserInput; from: QueueSender } | null;
+  /** When the earliest limit resets. */
+  at: string;
+  /**
+   * The fallback state the wait acts on: the limits it saw and home's reset time. Absent only
+   * in a wait kept by an earlier build; the session's saved fallback is used then.
+   */
+  fallback?: RoleFallback;
+}
+
+/** Why a role left its home target: a usage limit, or an endpoint that was unavailable. */
+export type RoleFallbackCause = "usage_limit" | "provider_unavailable";
 
 /** A provider and model a role can run on. `model` null: the provider's default model. */
 export interface ModelTarget {
@@ -75,7 +108,10 @@ export function limitedUntil(
   return latest;
 }
 
-/** Whether the limit that moved the role away has reset, so its next turn goes back. */
+/**
+ * Whether the time that moved the role onto its fallback is over (the limit that moved it away
+ * has reset, or an unavailable endpoint's skip passed), so its next turn goes back.
+ */
 export function limitReset(fallback: RoleFallback, now: number): boolean {
   if (!fallback.until) return false;
   const at = Date.parse(fallback.until);
@@ -87,12 +123,15 @@ export function limitReset(fallback: RoleFallback, now: number): boolean {
  * state of the session it happened on (null when that one ran on the role's own target). The
  * target that just failed is always skipped for a while, also when the reset time it gave has
  * already passed (a stale one), so the role never "falls back" onto the target at its limit.
+ * `cause` is why it failed: a usage limit (the default), or an unavailable endpoint, whose
+ * `retryAt` is the end of its skip rather than a reset time.
  */
 export function afterLimit(
   earlier: RoleFallback | null,
   target: ModelTarget,
   retryAt: string | null,
   now: number,
+  cause: RoleFallbackCause = "usage_limit",
 ): RoleFallback {
   const known = retryAt && Number.isFinite(Date.parse(retryAt)) ? retryAt : null;
   const limited: Record<string, string> = {};
@@ -106,6 +145,8 @@ export function afterLimit(
     homeModel: earlier ? (earlier.homeModel ?? null) : target.model,
     until: earlier ? earlier.until : known,
     limited,
+    // The cause of the time in `until`: the first hit's, kept while it decides the move back.
+    cause: earlier ? (earlier.cause ?? "usage_limit") : cause,
   };
 }
 
@@ -208,9 +249,15 @@ export function switchText(
   switch (data.reason) {
     case "usage_limit":
       return `Switched from ${names.from} to ${names.to}: ${names.from} hit its usage limit${until}.`;
+    case "provider_unavailable":
+      return `Switched from ${names.from} to ${names.to}: ${names.from}'s endpoint is unavailable.`;
     case "limit_reset":
-      return `Switched back from ${names.from} to ${names.to}: ${names.home ?? names.to}'s usage limit has reset.`;
+      return data.cause === "provider_unavailable"
+        ? `Switched back from ${names.from} to ${names.to}: ${names.home ?? names.to}'s endpoint is available again.`
+        : `Switched back from ${names.from} to ${names.to}: ${names.home ?? names.to}'s usage limit has reset.`;
     case "no_fallback":
+      if (data.cause === "provider_unavailable")
+        return `${names.from}'s endpoint is unavailable and no other model or provider is ready to take over, so nothing was switched. Send your message again once it is back, or choose another model in Settings → Providers.`;
       return `${names.from} hit its usage limit${until} and no other model or provider is ready to take over, so nothing was switched.${data.retryAt ? " Your message is queued and will be tried again once the limit resets." : ""} Sign in to another provider (Settings → Providers), or send your message again once the limit has reset.`;
     case "model_removed":
       return `${names.from} is no longer offered by its provider, so it was skipped.`;

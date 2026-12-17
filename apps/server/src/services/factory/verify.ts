@@ -143,9 +143,12 @@ export async function advanceVerifying(
   ]);
   if (!remote)
     carryAuditOver(item, pr, auditKey, builder?.id, builder?.runnerId, loop.tuning.auditCommand);
+  /** This tick's audit when it couldn't certify the head: shown, never cached. */
+  let notCertified: { ok: boolean; detail: string; pending?: boolean } | null = null;
   // The audit runs in the builder's settled worktree: not once cleanup removed it, not while
   // the builder is mid-turn, and not on a head a rebase is about to replace. Until then it is
-  // pending (still required before a merge), never skipped.
+  // pending (still required before a merge), never skipped. A local audit that can't certify
+  // the PR head (the worktree is elsewhere, or not clean) is pending too, and not cached.
   const auditable = builder !== undefined && worktreeSettled(builder) && !conflicting;
   if (auditable && builder && loop.tuning.auditCommand && !auditCache.has(auditKey)) {
     const command = loop.tuning.auditCommand;
@@ -158,7 +161,9 @@ export async function advanceVerifying(
       });
       if (result) auditCache.set(auditKey, result);
     } else if (worktree) {
-      auditCache.set(auditKey, await runAudit(ctx, command, worktree));
+      const result = await runAudit(ctx, command, worktree, pr.headSha ?? "");
+      if (result.pending) notCertified = result;
+      else auditCache.set(auditKey, result);
     }
   }
   const evidence = await gatherEvidence(ctx, project, item, pr, headKey);
@@ -180,6 +185,37 @@ export async function advanceVerifying(
   const settled = { nudges: nudgesFor(item.nudges, item.review) };
   // Red CI that fails only what fails on the default branch waits for it (`inherited-ci.ts`).
   const ciInherited = await inheritedCi(ctx, project, item, pr);
+  let ownerComment: {
+    author?: string | null;
+    login?: string | null;
+    createdAt?: string | null;
+    created_at?: string | null;
+    date?: string | null;
+    url?: string | null;
+    link?: string | null;
+    html_url?: string | null;
+    body?: string | null;
+    text?: string | null;
+    firstLine?: string | null;
+  } | null = null;
+  let ownerCommentReadable = true;
+  let ownerHeadCommittedAt: string | null = null;
+  if (ctx.github.ownerComment) {
+    try {
+      const prNumber = item.pr?.number ?? 0;
+      const r = await ctx.github.ownerComment(
+        project.id,
+        item.issue?.number ?? null,
+        prNumber,
+        pr.headSha,
+      );
+      ownerComment = r.comment;
+      ownerCommentReadable = r.readable;
+      ownerHeadCommittedAt = r.headCommittedAt;
+    } catch {
+      ownerCommentReadable = false;
+    }
+  }
   // An unchanged head has already had time for checks to appear. Give checks
   // discovered on resuming verification their full timeout from the restart.
   const headAge = now.getTime() - Date.parse(head.since);
@@ -198,12 +234,15 @@ export async function advanceVerifying(
     reviewOff: item.agentReview === false,
     evidence: evidence.screenshots,
     testOutput: evidence.testOutput,
-    audit: auditConfigured ? (auditCache.get(auditKey) ?? null) : null,
+    audit: auditConfigured ? (notCertified ?? auditCache.get(auditKey) ?? null) : null,
     auditConfigured,
     ciTimedOut: !kicking && age >= ctx.ciGraceMs,
     ciAbsent: ci.absent,
     ciWait: ci.wait,
     ciInherited,
+    ownerComment,
+    ownerCommentReadable,
+    headCommittedAt: ownerHeadCommittedAt,
     limits: project.factoryLimits,
     tuning: loop.tuning,
     largeChange: item.largeChange ?? null,
@@ -238,6 +277,19 @@ export async function advanceVerifying(
       return (
         (await beforeAgentTurn(current)) ??
         restoreForAudit(ctx, project, loop, current, builder, pr.headSha)
+      );
+    }
+    // The audit is required, but there is no builder session to run it in (a revert opened
+    // through the GitHub API has none, and a builder that is gone leaves no worktree either):
+    // nothing can clear it, so after CI's grace the item is stuck for a person instead of
+    // waiting forever and holding its issue.
+    if (auditConfigured && !builder && !auditCache.has(auditKey) && age >= ctx.ciGraceMs) {
+      return markStuck(
+        ctx,
+        loop,
+        current,
+        `The audit (\`${loop.tuning.auditCommand}\`) can't run: the item has no builder session with a worktree at the PR head`,
+        "Run the audit yourself, or restore the builder session, then retry the item.",
       );
     }
     const review = checks.find((c) => c.name === "review")?.state;

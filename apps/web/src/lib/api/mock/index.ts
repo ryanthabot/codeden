@@ -12,6 +12,7 @@ import { startAmbient } from "./ambient";
 import { mockArchivedPage } from "./archived";
 import { mockAutomationsApi } from "./automations";
 import { scriptedCompaction } from "./compact";
+import { mockControlApi, mockControlSummary } from "./control";
 import { mockExportSession } from "./export-session";
 import { mockFactoryApi } from "./factory";
 import { startFactoryDemo } from "./factory-demo";
@@ -21,6 +22,7 @@ import { setupChecks } from "./fixtures/ops";
 import { mockInboxBulkApi } from "./inbox-bulk";
 import { type Script, scriptedTurn, uid } from "./live";
 import { mockOrchestration } from "./orchestration";
+import { mockProjectGroupApi } from "./project-groups";
 import { mockProjectApi } from "./projects";
 import { MockQueue } from "./queue";
 import { respond } from "./responses";
@@ -58,6 +60,7 @@ export function createMockClient(opts: MockClientOptions = {}): CodeDenClient {
   const world = new MockWorld();
   const running = new Map<string, Script>();
   const queue = new MockQueue(world);
+  const factory = mockFactoryApi(world);
   if (opts.ambient) {
     startAmbient(world);
     startFactoryDemo(world);
@@ -434,6 +437,27 @@ export function createMockClient(opts: MockClientOptions = {}): CodeDenClient {
       world.emitDomain({ type: "inbox.updated", sessionId: null, payload: { item: next } });
       return next;
     },
+    async answerInbox(answers) {
+      const results = [];
+      for (const { id, answer } of answers) {
+        const item = world.snapshot.inbox.find((i) => i.id === id);
+        if (!item?.decision) {
+          results.push({ id, ok: false, error: "Not a factory decision" });
+          continue;
+        }
+        const now = new Date().toISOString();
+        const next = {
+          ...item,
+          resolvedAt: now,
+          updatedAt: now,
+          status: "resolved" as const,
+          resolution: { answer, by: "user" },
+        };
+        world.emitDomain({ type: "inbox.updated", sessionId: null, payload: { item: next } });
+        results.push({ id, ok: true });
+      }
+      return { results, answers: results, items: results };
+    },
     async retryInbox(itemId) {
       const item = world.snapshot.inbox.find((i) => i.id === itemId);
       if (!item) throw new Error("Inbox item not found");
@@ -451,8 +475,11 @@ export function createMockClient(opts: MockClientOptions = {}): CodeDenClient {
     },
     ...mockInboxBulkApi(world),
     ...mockProjectApi(world),
+    ...mockProjectGroupApi(world, (input) => client.startSession(input)),
     automations: mockAutomationsApi(world),
-    factory: mockFactoryApi(world),
+    factory,
+    control: mockControlApi(world),
+    controlSummary: () => mockControlSummary(world, factory),
 
     async updateSettings(patch: SettingsPatch) {
       const settings = Settings.parse(deepMerge(world.snapshot.settings, patch));

@@ -349,6 +349,18 @@ export const Settings = z.object({
        * a usage limit (a minute after it resets). Off: such a turn fails the session as before.
        */
       autoRetry: z.boolean().default(true),
+      /**
+       * Most turns running at once across every project. The orchestrator and the project
+       * managers stay outside it. `auto` (the default) sizes it from this machine's memory and
+       * processor cores.
+       */
+      maxConcurrentTurns: z.union([z.literal("auto"), z.int().min(1).max(64)]).default("auto"),
+      /**
+       * Free memory kept for the machine itself, in GiB, on top of what a new turn is
+       * estimated to need: a turn waits for memory rather than pushing the machine into
+       * swapping. Turns already running are never stopped. 0 keeps no reserve.
+       */
+      memoryReserveGb: z.number().min(0).max(1024).default(2),
     })
     .prefault({}),
   /** The token saver note in agent system prompts (#602); see `TokenSaverSettings`. */
@@ -400,6 +412,29 @@ export const Settings = z.object({
       completedAt: z.iso.datetime().nullable().default(null),
     })
     .prefault({}),
+  /**
+   * Control page: Income goal (issue #22). The owner sets a monthly income goal and pastes/enters
+   * the current figure from a source they control. No agent may change this; secrets for connected
+   * sources are stored via the secret store, never in logs/transcripts.
+   */
+  incomeGoal: z
+    .object({
+      /** Goal amount for the period; null means not set. */
+      amount: z.number().nonnegative().nullable().default(null),
+      /** Period for the goal (currently monthly). */
+      period: z.enum(["monthly"]).default("monthly"),
+      /** Display currency code, e.g. USD. */
+      currency: z.string().min(1).max(10).default("USD"),
+      /** Human label for the source, e.g. "Stripe dashboard (manual)". */
+      sourceLabel: z.string().default(""),
+      /** Current value pasted/entered by owner; null means missing/unknown. */
+      currentValue: z.number().nullable().default(null),
+      /** ISO datetime of last owner update; null means never updated. */
+      lastUpdatedAt: z.string().datetime().nullable().default(null),
+      /** Treat source as stale after this many days without update. */
+      staleAfterDays: z.int().min(1).max(365).default(30),
+    })
+    .prefault({}),
 });
 export type Settings = z.infer<typeof Settings>;
 /** Settings as accepted on input: any subset, defaults fill the rest. */
@@ -412,6 +447,87 @@ export type DeepPartial<T> = T extends readonly unknown[]
     ? { [K in keyof T]?: DeepPartial<T[K]> }
     : T;
 export type SettingsPatch = DeepPartial<Settings>;
+
+/** Status of the income goal for display (control page). Never reports zero/on-goal when unknown. */
+export type IncomeGoalStatus =
+  | { state: "unset" }
+  | {
+      state: "unknown";
+      reason: "missing" | "stale";
+      sourceLabel: string;
+      lastUpdatedAt: string | null;
+      currency: string;
+      period: "monthly";
+    }
+  | {
+      state: "ok";
+      current: number;
+      goal: number;
+      remaining: number;
+      percent: number;
+      sourceLabel: string;
+      lastUpdatedAt: string | null;
+      period: "monthly";
+      currency: string;
+    };
+
+/** Compute income goal progress. Pure and testable (no I/O). */
+export function incomeGoalProgress(
+  income: Settings["incomeGoal"],
+  nowMs = Date.now(),
+): IncomeGoalStatus {
+  if (income.amount == null || income.amount <= 0) return { state: "unset" };
+  const sourceLabel = income.sourceLabel?.trim() ?? "";
+  const currency = income.currency || "USD";
+  const period = income.period;
+  if (income.currentValue == null || income.lastUpdatedAt == null) {
+    return {
+      state: "unknown",
+      reason: "missing",
+      sourceLabel,
+      lastUpdatedAt: income.lastUpdatedAt,
+      currency,
+      period,
+    };
+  }
+  const last = Date.parse(income.lastUpdatedAt);
+  if (Number.isNaN(last)) {
+    return {
+      state: "unknown",
+      reason: "missing",
+      sourceLabel,
+      lastUpdatedAt: income.lastUpdatedAt,
+      currency,
+      period,
+    };
+  }
+  const ageDays = (nowMs - last) / (1000 * 60 * 60 * 24);
+  if (ageDays > income.staleAfterDays) {
+    return {
+      state: "unknown",
+      reason: "stale",
+      sourceLabel,
+      lastUpdatedAt: income.lastUpdatedAt,
+      currency,
+      period,
+    };
+  }
+  const current = income.currentValue;
+  const goal = income.amount;
+  const remaining = Math.max(0, goal - current);
+  const percent = goal > 0 ? Math.min(100, Math.round((current / goal) * 1000) / 10) : 0;
+  return {
+    state: "ok",
+    current,
+    goal,
+    remaining,
+    percent,
+    sourceLabel,
+    lastUpdatedAt: income.lastUpdatedAt,
+    period,
+    currency,
+  };
+}
 
 /** Default settings. */
 export function defaultSettings(): Settings {

@@ -19,6 +19,7 @@ import {
   protectedHits,
 } from "./policy";
 import { type RecheckCause, recheckWhy } from "./recheck";
+import { redactDetail } from "./redact";
 import { changeSize, overSizeLimit, sizeLimitText } from "./size";
 
 /** Everything the merge checks look at for one pull request. */
@@ -51,8 +52,11 @@ export interface CheckInputs {
   evidence: boolean | null;
   /** Test output attached with `attach_evidence`; null when not looked up. */
   testOutput: boolean | null;
-  /** Result of the configured audit command; null while not run (or not configured). */
-  audit: { ok: boolean; detail: string } | null;
+  /**
+   * Result of the configured audit command; null while not run (or not configured). `pending`
+   * says why it couldn't run: the worktree is not the PR head, or not clean.
+   */
+  audit: { ok: boolean; detail: string; pending?: boolean } | null;
   auditConfigured: boolean;
   /**
    * True once CI had its time to start on this head commit (measured from when the factory
@@ -78,6 +82,34 @@ export interface CheckInputs {
   revert?: boolean;
   areas: ProtectedAreas;
   now: string;
+  /** Newest non-CodeDen owner comment on the issue/PR, if any. Null/absent: none or unreadable. */
+  ownerComment?: OwnerCommentInput | null;
+  /** When GitHub couldn't be read for the owner comment; the check stays pending. */
+  ownerCommentReadable?: boolean;
+  /** The PR head commit's commit date (ISO), cached per head. Null/absent: unknown. */
+  headCommittedAt?: string | null;
+  prHeadCommittedAt?: string | null;
+  headCommitDate?: string | null;
+  /** Precomputed: whether the owner comment is newer than the head. */
+  ownerCommentNewer?: boolean;
+  /** Precomputed detail string for the failing check. */
+  ownerCommentDetail?: string;
+}
+
+/** A non-CodeDen owner comment on the issue or PR, as the merge check reads it. */
+export interface OwnerCommentInput {
+  author?: string | null;
+  login?: string | null;
+  user?: { login?: string | null } | null;
+  createdAt?: string | null;
+  created_at?: string | null;
+  date?: string | null;
+  url?: string | null;
+  link?: string | null;
+  html_url?: string | null;
+  body?: string | null;
+  text?: string | null;
+  firstLine?: string | null;
 }
 
 /** Overall result: merge, wait, fix (or fail), or hand to a human. */
@@ -85,6 +117,7 @@ export type ChecksOutcome = "pass" | "pending" | "fail" | "escalate";
 
 const ORDER: MergeCheckName[] = [
   "protected_paths",
+  "owner_comment",
   "size",
   "ci",
   "review",
@@ -148,6 +181,32 @@ export function docsOnly(pr: Pick<FactoryPr, "files" | "renamedFrom" | "changedF
   return all.every(isDocFile);
 }
 
+function ownerCommentAuthor(c: OwnerCommentInput): string {
+  return c.author ?? c.login ?? c.user?.login ?? "an owner";
+}
+function ownerCommentUrl(c: OwnerCommentInput): string | null {
+  return c.url ?? c.link ?? c.html_url ?? null;
+}
+function ownerCommentFirstLine(c: OwnerCommentInput): string {
+  if (c.firstLine) return c.firstLine;
+  const body = c.body ?? c.text ?? "";
+  return (body.split(/\\r?\\n/)[0] ?? "").trim();
+}
+function ownerCommentDetail(
+  c: OwnerCommentInput,
+  commentDate: string | null,
+  _headDate: string | null,
+): string {
+  const author = ownerCommentAuthor(c);
+  const date = commentDate ?? "unknown date";
+  const link = ownerCommentUrl(c);
+  const firstLine = ownerCommentFirstLine(c);
+  const parts = [`Newer owner comment by ${author} on ${date}`];
+  if (link) parts.push(link);
+  if (firstLine) parts.push(firstLine);
+  return parts.join(" — ");
+}
+
 function lowerFirst(text: string): string {
   return text.charAt(0).toLowerCase() + text.slice(1);
 }
@@ -191,6 +250,35 @@ export function evaluateChecks(i: CheckInputs): { checks: MergeCheck[]; outcome:
     const why = always.length ? `. These always need a person: ${list(always, 3)}` : "";
     set("protected_paths", "fail", `Touches protected areas (${parts.join("; ")})${why}`, true);
   } else set("protected_paths", "pass", null);
+
+  // Owner comments that land after the PR's head mean a person weighed in: block the merge
+  // (escalate) so a human looks, instead of merging over them.
+  const ownerComment = i.ownerComment ?? null;
+  const readable = i.ownerCommentReadable !== false;
+  const headDate = i.headCommittedAt ?? i.prHeadCommittedAt ?? i.headCommitDate ?? null;
+  const commentDate = ownerComment
+    ? (ownerComment.createdAt ?? ownerComment.created_at ?? ownerComment.date ?? null)
+    : null;
+  if (!readable) {
+    set("owner_comment", "pending", "Checking for owner comments on the issue and pull request");
+  } else if (!ownerComment) {
+    set("owner_comment", "pass", null);
+  } else if (i.ownerCommentNewer === true) {
+    set(
+      "owner_comment",
+      "fail",
+      i.ownerCommentDetail ?? ownerCommentDetail(ownerComment, commentDate, headDate),
+      true,
+    );
+  } else if (i.ownerCommentNewer === false) {
+    set("owner_comment", "pass", null);
+  } else if (!commentDate || !headDate) {
+    set("owner_comment", "pending", "Checking for owner comments on the issue and pull request");
+  } else if (commentDate > headDate) {
+    set("owner_comment", "fail", ownerCommentDetail(ownerComment, commentDate, headDate), true);
+  } else {
+    set("owner_comment", "pass", null);
+  }
 
   const size = changeSize(i.pr);
   const measured = `${size.lines.toLocaleString("en")} lines in ${size.files} files${size.uncounted ? ` (${size.uncounted} lockfiles or generated files not counted)` : ""}`;
@@ -251,8 +339,8 @@ export function evaluateChecks(i: CheckInputs): { checks: MergeCheck[]; outcome:
     (i.recheck || !i.pr.headSha || i.approvedHead !== i.pr.headSha)
   )
     set("review", "pending", newCommitsDetail(i.approvedHead, i.pr.headSha));
-  else if (i.review.verdict === "approve") set("review", "pass", i.review.summary);
-  else set("review", "fail", `${i.review.verdict}: ${i.review.summary}`);
+  else if (i.review.verdict === "approve") set("review", "pass", redactDetail(i.review.summary));
+  else set("review", "fail", `${i.review.verdict}: ${redactDetail(i.review.summary)}`);
 
   const tests = files.filter(isTestFile);
   if (code.length === 0) set("tests", "pass", "No code changed");
@@ -277,7 +365,7 @@ export function evaluateChecks(i: CheckInputs): { checks: MergeCheck[]; outcome:
     set(
       "tests",
       "fail",
-      `Reviewer: tests are not adequate${i.review.tests.note ? ` (${i.review.tests.note})` : ""}`,
+      `Reviewer: tests are not adequate${i.review.tests.note ? ` (${redactDetail(i.review.tests.note)})` : ""}`,
     );
   else if (tests.length === 0 && !i.review.tests.notNeeded)
     set("tests", "fail", "Code changed but no test files were added or updated");
@@ -308,21 +396,25 @@ export function evaluateChecks(i: CheckInputs): { checks: MergeCheck[]; outcome:
       "No test results: add a `## Test results` section to the PR or attach the test output with attach_evidence",
     );
 
-  const concerns = i.review?.security.concerns ?? [];
-  if (i.auditConfigured && i.audit && !i.audit.ok)
-    set("security", "fail", `Audit failed: ${i.audit.detail}`);
+  const concerns = (i.review?.security.concerns ?? []).map(redactDetail);
+  const audit = i.auditConfigured ? i.audit : null;
+  const auditPending = i.auditConfigured && (!audit || audit.pending);
+  if (audit && !audit.ok && !audit.pending)
+    set("security", "fail", `Audit failed: ${redactDetail(audit.detail)}`);
   else if (concerns.length > 0) set("security", "fail", `Reviewer: ${concerns.join("; ")}`);
-  else if (!reviewed && !(i.auditConfigured && !i.audit)) {
+  else if (!reviewed && !auditPending) {
     const why = i.reviewOff
       ? `${REVIEW_OFF_DETAIL}: no reviewer security pass`
       : "Docs-only change";
     set("security", "pass", i.auditConfigured ? `Audit clean; ${lowerFirst(why)}` : why);
-  } else if ((i.auditConfigured && !i.audit) || !i.review)
+  } else if (auditPending || !i.review)
     set(
       "security",
       "pending",
-      i.auditConfigured && !i.audit
-        ? "Audit not run yet"
+      auditPending
+        ? audit?.pending
+          ? `Audit not run yet: ${redactDetail(audit.detail)}`
+          : "Audit not run yet"
         : "Waiting for the reviewer's security pass",
     );
   else

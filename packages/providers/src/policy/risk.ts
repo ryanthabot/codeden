@@ -1,6 +1,13 @@
-import { currentGitBranch } from "../util/git-head";
+import { currentGitBranch, upstreamGitBranch } from "../util/git-head";
 import { agentPermissionsCommand } from "./agent-permissions";
-import { asksAtEveryLevel, mostSevere, type RiskAssessment, risky, SAFE } from "./assessment";
+import {
+  asksAtEveryLevel,
+  asksAtFull,
+  mostSevere,
+  type RiskAssessment,
+  risky,
+  SAFE,
+} from "./assessment";
 import { listOnlyReads, locationsThrough, ranLists, withFunctions } from "./blocks";
 import { codedenCommand, pathsOf } from "./codeden-command";
 import { binName, DISCARD, unwrap } from "./command-words";
@@ -10,14 +17,16 @@ import { classifyDelete, listedPaths } from "./deletes";
 import { downloadWrites } from "./downloads";
 import { dumpsEnvironment } from "./env-dumps";
 import { type ListOutput, namesOnly } from "./env-names";
+import { externalAction } from "./external-actions";
 import { feedOf, firstInList, TOO_MANY_LOCATIONS, withKept } from "./first-in-list";
-import { classifyGit } from "./git";
+import { classifyGit, retargetsUpstream } from "./git";
 import { inlineCodePaths, inlineCodeWrites } from "./inline-code";
 import { inlineScripts } from "./inline-scripts";
 import { classifyInstall } from "./installs";
 import { itemWrites } from "./item-writes";
 import { MAX_LOCATIONS, moveTo } from "./locations";
 import { isInside, isSecretPath, resolveAgainst } from "./paths";
+import { powershellRunsCode } from "./powershell-reads";
 import { projectConfigCommand } from "./project-config";
 import { providerLoginCommand } from "./provider-logins";
 import { dotnetWrites } from "./ps-dotnet";
@@ -31,6 +40,7 @@ import {
   tooDeep,
 } from "./ran-scripts";
 import { programDenial } from "./read-only";
+import { ghChange } from "./read-only-tools";
 import { registryChange, registryExports } from "./registry";
 import { pipesDownloadIntoInterpreter } from "./remote-scripts";
 import { codedenFolderRisk, folderRisk } from "./run-folder";
@@ -157,6 +167,18 @@ function classifyList(
       for (const one of withKept(cmd)) found.push(classifySimple(one, here, depth, placed));
     }
     heres = locationsThrough(cmd, heres);
+    // A retarget earlier in the line changes what a later bare push follows (#131): the push is
+    // classified before it runs, so its upstream can no longer be trusted.
+    const { tokens } = unwrap(cmd.words);
+    if (binName(tokens[0]) === "git") {
+      const args = tokens.slice(1);
+      heres = heres.map((here) => {
+        const current = here.currentBranch?.() ?? currentGitBranch(here.cwd);
+        return retargetsUpstream(args, current, here.ownBranch)
+          ? { ...here, upstreamBranch: () => undefined }
+          : here;
+      });
+    }
     if (heres.length > MAX_LOCATIONS) return mostSevere([...found, TOO_MANY_LOCATIONS]);
   }
   return mostSevere(found);
@@ -176,8 +198,8 @@ interface Placement extends Feed {
 
 /**
  * One simple command's verdict. Anything but a read run outside the worktree asks as a write there
- * (`./run-folder`, #614), so Full asks too: that beats a risk Full lets through (a force push in
- * another repository), while a write outside the worktree the checks found keeps its own reason.
+ * (`./run-folder`, #614), so Full asks too: that beats an ordinary risk (a global install), while
+ * a write outside the worktree the checks found keeps its own reason.
  * What a shell's inline script or `Start-Process` runs is judged where it runs instead, unless the
  * shell is handed another repository (`GIT_DIR=… bash -c …`), which its script would use.
  */
@@ -218,6 +240,10 @@ function classifyActions(
   if (cmd.unparsed && programDenial(bin, args) !== undefined) {
     found.push(risky("other", "Runs a block that never closes, so what it runs can't be read"));
   }
+  // PowerShell code run from a block, a member name or an expression asks wherever it runs:
+  // the other checks see the commands it spells out, not the ones it builds.
+  const powershell = powershellRunsCode(cmd);
+  if (powershell) found.push(risky("other", powershell));
 
   // Inline scripts (`bash -c "…"`, `eval "…"`), the commands of cmd's `for` loop, what
   // Start-Process starts, a script read on the input and what another tool runs (`./ran-scripts`).
@@ -261,9 +287,16 @@ function classifyActions(
   const here = chdir.reduce((at, dir) => moveTo(dir, at), ctx);
 
   if (bin === "git") {
+    const current = ctx.currentBranch ?? (() => currentGitBranch(ctx.cwd));
     const verdict = classifyGit(args, {
       ownBranch: ctx.ownBranch,
-      currentBranch: ctx.currentBranch ?? (() => currentGitBranch(ctx.cwd)),
+      currentBranch: current,
+      upstreamBranch:
+        ctx.upstreamBranch ??
+        (() => {
+          const branch = current();
+          return branch ? upstreamGitBranch(ctx.cwd, branch) : undefined;
+        }),
       inWorktree: isInside(resolveAgainst(".", ctx), ctx.cwd, ctx),
     });
     // `git checkout <ref> -- .codeden/project.json` writes CodeDen's project config.
@@ -272,6 +305,12 @@ function classifyActions(
     return mostSevere([...found, ...late]);
   }
 
+  // gh writes change GitHub's state (a merge, a close, a secret) or the user's login, not a
+  // file, so the path checks never see them: the read-only gh rules decide what changes (#93).
+  if (bin === "gh") {
+    const change = ghChange(args);
+    if (change) found.push(risky("outside_worktree", change.reason));
+  }
   found.push(
     classifyInstall(
       bin,
@@ -324,5 +363,10 @@ function classifyActions(
   }
   // CodeDen's project config: `sed -i`, `git checkout --` and inline code reach it too.
   found.push(projectConfigCommand(cmd, ctx) ?? SAFE);
-  return mostSevere([...found, ...late]);
+  const all = mostSevere([...found, ...late]);
+  // Publishing, deploying, signing in or destroying a database leaves this machine or the
+  // workspace, so it asks at every level, Full included (#11). A more specific risk that
+  // already asks at Full (a secrets read, a force push) keeps its own reason instead.
+  const external = externalAction(bin, args);
+  return external && !asksAtFull(all) ? external : all;
 }
