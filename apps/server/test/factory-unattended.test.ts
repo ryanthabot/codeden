@@ -497,9 +497,7 @@ describe("decision inbox items", () => {
     }
     // The premise: the settled decision is older than the capped list.
     expect(
-      env.inbox
-        .list({ projectId: env.project.id, status: "resolved" })
-        .map((i) => i.id),
+      env.inbox.list({ projectId: env.project.id, status: "resolved" }).map((i) => i.id),
     ).not.toContain(inboxItemId);
     const again = await env.factory.digestNow(env.project.id);
     expect(again.decisions.map((d) => d.inboxItemId)).toContain(inboxItemId);
