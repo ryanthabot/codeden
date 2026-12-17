@@ -60,7 +60,7 @@ export async function writeDigest(
     items,
     needsYou: needsYouItems(ctx, project.id),
     inbox: inbox.listAll({ projectId: project.id }),
-    settled: inbox.list({ projectId: project.id, status: "resolved" }),
+    settled: inbox.listAll({ projectId: project.id, status: "resolved" }),
     decisions: [...openDecisions, ...settledDecisions],
     // The whole day, a reset of its budget (`budgetReset`) or not.
     spend: daySpend(ctx, project.id, day, project.factoryLimits),
