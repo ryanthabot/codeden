@@ -94,8 +94,6 @@ export class ProjectGroupsService {
 
   /** Plans planned from a group (all of them when `groupId` is omitted), oldest first. */
   plans(groupId?: string): CrossProjectPlan[] {
-    // An unknown or deleted group is a 404, not an empty list a client can't tell from a real one.
-    if (groupId) this.get(groupId);
     const rows = groupId
       ? this.deps.db
           .select()
