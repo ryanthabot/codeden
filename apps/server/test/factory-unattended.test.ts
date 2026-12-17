@@ -454,6 +454,57 @@ describe("decision inbox items", () => {
     expect(digest.decisions.map((d) => d.inboxItemId)).toContain(inboxItemId);
   });
 
+  it(`keeps a settled decision in the digest past the inbox list's newest ${INBOX_LIST_LIMIT} items (#270)`, async () => {
+    env = createFactoryEnv();
+    const { inboxItemId } = env.factory.recordDecision(
+      { id: "s1", projectId: env.project.id } as Session,
+      {
+        question: "Migrate the stack first?",
+        decision: "Migrate first",
+        reasoning: "The vision asks for the new stack",
+        needsHuman: false,
+        options: [],
+      },
+    );
+    // The first digest settles it, so only the settled read can find it again.
+    await env.factory.digestNow(env.project.id);
+    const decision = env.inbox.get(inboxItemId);
+    expect(decision.status).toBe("resolved");
+    // A busy factory keeps many newer resolved items: the capped list only sees the newest.
+    for (let i = 0; i < INBOX_LIST_LIMIT; i++) {
+      const stamp = new Date(Date.parse(decision.createdAt) + (i + 1) * 1000).toISOString();
+      env.inbox.put({
+        id: `${DECISION_INBOX_PREFIX}filler:${i}`,
+        kind: "message",
+        status: "resolved",
+        priority: "low",
+        notify: "factory",
+        title: `Filler ${i}`,
+        body: null,
+        projectId: env.project.id,
+        sessionId: null,
+        threadId: null,
+        itemId: null,
+        requestId: null,
+        issue: null,
+        pr: null,
+        automationRunId: null,
+        createdAt: stamp,
+        updatedAt: stamp,
+        resolvedAt: stamp,
+        resolution: { by: "codeden", note: "filler" },
+      });
+    }
+    // The premise: the settled decision is older than the capped list.
+    expect(
+      env.inbox
+        .list({ projectId: env.project.id, status: "resolved" })
+        .map((i) => i.id),
+    ).not.toContain(inboxItemId);
+    const again = await env.factory.digestNow(env.project.id);
+    expect(again.decisions.map((d) => d.inboxItemId)).toContain(inboxItemId);
+  });
+
   it("lists a flagged decision older than the inbox list's newest 1000 items as waiting (#287)", async () => {
     env = createFactoryEnv();
     const { inboxItemId } = env.factory.recordDecision(
