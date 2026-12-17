@@ -15,6 +15,12 @@ import { GitHubIssueRef, GitHubPrRef, Id, Timestamp } from "./common";
 /** Most follow-ups one verdict may list. */
 export const REVIEW_FOLLOW_UPS_MAX = 5;
 
+/** Longest follow-up title stored (it becomes an issue title). */
+export const FOLLOW_UP_TITLE_MAX = 200;
+
+/** Longest follow-up area stored. */
+export const FOLLOW_UP_AREA_MAX = 60;
+
 /** How much a follow-up matters, as the reviewer judged it. */
 export const FollowUpSeverity = z.enum(["low", "medium", "high"]);
 export type FollowUpSeverity = z.infer<typeof FollowUpSeverity>;
@@ -26,7 +32,7 @@ export const ReviewFollowUp = z.object({
     .string()
     .trim()
     .min(1)
-    .max(200)
+    .max(FOLLOW_UP_TITLE_MAX)
     .describe(
       "What to do later, specific enough to be an issue title, e.g. `Archiving a container session deletes its unpushed commits`",
     ),
@@ -36,7 +42,7 @@ export const ReviewFollowUp = z.object({
     .string()
     .trim()
     .min(1)
-    .max(60)
+    .max(FOLLOW_UP_AREA_MAX)
     .optional()
     .describe("The part of the code it concerns, e.g. `runner` or `web`"),
 });

@@ -82,7 +82,7 @@ export function lessonKey(text: string): string {
 }
 
 /** A lesson cut to `LESSON_MAX`, ended with "…". */
-function cutLesson(text: string): string {
+export function cutLesson(text: string): string {
   if (text.length <= LESSON_MAX) return text;
   let kept = text.slice(0, LESSON_MAX - 1).trimEnd();
   // Don't leave half of a surrogate pair (an emoji) at the cut.

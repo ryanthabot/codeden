@@ -1,5 +1,12 @@
 import type { FactoryItem, ReviewVerdictInit } from "@codeden/contracts";
-import { ReviewVerdict } from "@codeden/contracts";
+import {
+  FactoryItemResponse,
+  FOLLOW_UP_AREA_MAX,
+  FOLLOW_UP_TITLE_MAX,
+  LESSON_MAX,
+  REVIEW_SUMMARY_MAX,
+  ReviewVerdict,
+} from "@codeden/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { createFactoryEnv, type FactoryEnv } from "./support/factory-env";
 
@@ -386,6 +393,33 @@ describe("factory secrets", () => {
     const all = published(it1.id);
     expect(all).toContain("Audit failed");
     expect(all).not.toContain("MIIEowIBAAKCAQEA1234");
+  });
+
+  it("stores a redacted verdict within its schema limits when masking makes fields longer", async () => {
+    env = createFactoryEnv();
+    await enable({ maxReviewRounds: 1 });
+    const verifying = await toVerifying(backlogItem());
+    const reviewer = env.repo.get(verifying.reviewerSessionId as string);
+    // Masking makes text longer (`password=hunter2` becomes `password=[redacted]`): a field
+    // exactly at its limit before redaction must still be within it once stored.
+    const tail = " password=hunter2";
+    const at = (max: number, ch: string) => `${ch.repeat(max - tail.length)}${tail}`;
+    await env.factory.submitReview(
+      reviewer,
+      ReviewVerdict.parse({
+        ...APPROVE,
+        verdict: "request_changes",
+        summary: at(REVIEW_SUMMARY_MAX, "s"),
+        lessons: [at(LESSON_MAX, "l")],
+        followUps: [{ title: at(FOLLOW_UP_TITLE_MAX, "t"), area: at(FOLLOW_UP_AREA_MAX, "a") }],
+      }),
+    );
+
+    const stored = item(verifying.id);
+    expect(stored.review).not.toBeNull();
+    // The web parses every factory response with `FactoryItemResponse.parse`, review included:
+    // an over-long field makes the item's page and sheet fail to load.
+    expect(() => FactoryItemResponse.parse({ item: stored })).not.toThrow();
   });
 
   it("redacts a secret a reviewer quotes from its checks, reason and the PR comment", async () => {
