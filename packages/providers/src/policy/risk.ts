@@ -113,9 +113,19 @@ export function classifyCommand(command: string, given: RiskContext): RiskAssess
       firstInList(list, ctx, 0, (cmd, here) => codedenFolderRisk(cmd, here)) ??
       firstInList(list, ctx, 0, (cmd, here) => providerLoginCommand(cmd, here)) ??
       firstInList(list, ctx, 0, (cmd, here) => agentPermissionsCommand(cmd, here));
-    found.push(always ?? classifyList(list, ctx, 0));
+    found.push(always ?? classifyList(list, ctx, 0).risk);
   }
   return mostSevere(found);
+}
+
+/**
+ * One classification's result: its verdict, and whether a command it ran may retarget the
+ * checked-out branch's upstream (#159). A retarget writes the repository's config, so it
+ * outlives the subshell or script that ran it, and a later bare push in the line follows it.
+ */
+interface Verdict {
+  risk: RiskAssessment;
+  retargeted: boolean;
 }
 
 /** A script nested deeper than is followed (`MAX_DEPTH`): what it runs isn't read. */
@@ -141,7 +151,7 @@ function classifyList(
   given: RiskContext,
   depth: number,
   output: ListOutput = "shown",
-): RiskAssessment {
+): Verdict {
   const found: RiskAssessment[] = [];
   if (pipesDownloadIntoInterpreter(list)) {
     found.push(risky("network", "Pipes a downloaded script straight into a shell"));
@@ -150,6 +160,7 @@ function classifyList(
   // Where the shell may be: one location, unless a pop or a block may or may not happen.
   let heres = [withFunctions(list, given)];
   let head = 0;
+  let retargeted = false;
   for (const [i, cmd] of list.entries()) {
     if (!cmd.piped) head = i;
     const shown = output === "shown" && list[i + 1]?.piped !== true;
@@ -158,30 +169,42 @@ function classifyList(
       const inside = within(here, cmd, at);
       for (const [k, nested] of cmd.nested.entries()) {
         const into = k === 0 && names.projections.has(i) ? "names" : "feeds";
-        found.push(classifyList(nested, inside, depth, into));
+        const verdict = classifyList(nested, inside, depth, into);
+        found.push(verdict.risk);
+        retargeted ||= verdict.retargeted;
       }
       for (const ran of ranLists(cmd, inside)) {
-        found.push(classifyList(ran.list, ran.ctx, depth, shown ? "shown" : "feeds"));
+        const verdict = classifyList(ran.list, ran.ctx, depth, shown ? "shown" : "feeds");
+        found.push(verdict.risk);
+        retargeted ||= verdict.retargeted;
       }
       const placed = { ...at, inside };
-      for (const one of withKept(cmd)) found.push(classifySimple(one, here, depth, placed));
+      for (const one of withKept(cmd)) {
+        const verdict = classifySimple(one, here, depth, placed);
+        found.push(verdict.risk);
+        retargeted ||= verdict.retargeted;
+      }
     }
     heres = locationsThrough(cmd, heres);
-    // A retarget earlier in the line changes what a later bare push follows (#131): the push is
-    // classified before it runs, so its upstream can no longer be trusted.
+    // A retarget changes what a later bare push follows: one earlier in the line (#131), or in a
+    // command it ran (a subshell, a block, `bash -c`, #159), which writes the same config. The
+    // push is classified before it runs, so its upstream can no longer be trusted.
+    if (retargeted) heres = heres.map((here) => ({ ...here, upstreamBranch: () => undefined }));
     const { tokens } = unwrap(cmd.words);
     if (binName(tokens[0]) === "git") {
       const args = tokens.slice(1);
       heres = heres.map((here) => {
         const current = here.currentBranch?.() ?? currentGitBranch(here.cwd);
-        return retargetsUpstream(args, current, here.ownBranch)
-          ? { ...here, upstreamBranch: () => undefined }
-          : here;
+        if (!retargetsUpstream(args, current, here.ownBranch)) return here;
+        retargeted = true;
+        return { ...here, upstreamBranch: () => undefined };
       });
     }
-    if (heres.length > MAX_LOCATIONS) return mostSevere([...found, TOO_MANY_LOCATIONS]);
+    if (heres.length > MAX_LOCATIONS) {
+      return { risk: mostSevere([...found, TOO_MANY_LOCATIONS]), retargeted };
+    }
   }
-  return mostSevere(found);
+  return { risk: mostSevere(found), retargeted };
 }
 
 /**
@@ -208,16 +231,20 @@ function classifySimple(
   ctx: RiskContext,
   depth: number,
   at: Placement,
-): RiskAssessment {
+): Verdict {
   const verdict = classifyActions(cmd, ctx, depth, at);
-  if (verdict.risky && (verdict.action === "outside_worktree" || asksAtEveryLevel(verdict))) {
-    return verdict;
+  const done = (risk: RiskAssessment): Verdict => ({ risk, retargeted: verdict.retargeted });
+  if (
+    verdict.risk.risky &&
+    (verdict.risk.action === "outside_worktree" || asksAtEveryLevel(verdict.risk))
+  ) {
+    return done(verdict.risk);
   }
   const { tokens, assigns } = unwrap(cmd.words);
   const scripts =
     depth < MAX_DEPTH ? inlineScripts(binName(tokens[0]), tokens.slice(1), cmd, at.source) : [];
   const gitVars = assigns.some((a) => /^GIT_(?:DIR|WORK_TREE)=/.test(a));
-  return (scripts.length > 0 && !gitVars ? undefined : folderRisk(cmd, ctx)) ?? verdict;
+  return done((scripts.length > 0 && !gitVars ? undefined : folderRisk(cmd, ctx)) ?? verdict.risk);
 }
 
 /**
@@ -230,9 +257,10 @@ function classifyActions(
   ctx: RiskContext,
   depth: number,
   at: Placement,
-): RiskAssessment {
+): Verdict {
   const { tokens, elevated, chdir } = unwrap(cmd.words);
   const found: RiskAssessment[] = [];
+  let retargeted = false;
   if (elevated) found.push(risky("other", "Runs a command with elevated privileges"));
   const bin = binName(tokens[0]);
   const args = tokens.slice(1);
@@ -256,7 +284,11 @@ function classifyActions(
     const there = scriptContext(script, cmd, { ...ctx, stdin: at.inside.stdin });
     const lists = readings(script, there);
     const into = script.commands ? late : ran;
-    for (const list of lists) into.push(classifyList(list, there, depth + 1, output));
+    for (const list of lists) {
+      const verdict = classifyList(list, there, depth + 1, output);
+      into.push(verdict.risk);
+      retargeted ||= verdict.retargeted;
+    }
     if (script.dynamic && !lists.every(listOnlyReads))
       ran.push(risky("other", `${UNKNOWN} (${bin})`));
   }
@@ -264,9 +296,13 @@ function classifyActions(
   for (const script of codeScripts(cmd, ctx, depth, at)) {
     for (const list of shellReadings(script.text, script.dialect, ctx)) {
       const guess = classifyList(list, ctx, depth + 1, "feeds");
-      if (guess.risky && (guess.action === "outside_worktree" || guess.action === "secrets")) {
-        ran.push(guess);
+      if (
+        guess.risk.risky &&
+        (guess.risk.action === "outside_worktree" || guess.risk.action === "secrets")
+      ) {
+        ran.push(guess.risk);
       }
+      retargeted ||= guess.retargeted;
     }
   }
   const code = codeOf(cmd, at, ctx);
@@ -302,7 +338,7 @@ function classifyActions(
     // `git checkout <ref> -- .codeden/project.json` writes CodeDen's project config.
     found.push(verdict.risky ? verdict : (projectConfigCommand(cmd, ctx) ?? SAFE));
     for (const target of gitWrites(args)) found.push(write(target, here));
-    return mostSevere([...found, ...late]);
+    return { risk: mostSevere([...found, ...late]), retargeted };
   }
 
   // gh writes change GitHub's state (a merge, a close, a secret) or the user's login, not a
@@ -368,5 +404,5 @@ function classifyActions(
   // workspace, so it asks at every level, Full included (#11). A more specific risk that
   // already asks at Full (a secrets read, a force push) keeps its own reason instead.
   const external = externalAction(bin, args);
-  return external && !asksAtFull(all) ? external : all;
+  return { risk: external && !asksAtFull(all) ? external : all, retargeted };
 }
