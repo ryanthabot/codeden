@@ -43,3 +43,23 @@ export function redactVerdict(verdict: ReviewVerdict): ReviewVerdict {
     lessons: verdict.lessons.map(redact),
   };
 }
+
+/**
+ * A stored verdict with every string in it redacted, whatever shape it was saved with: one
+ * from an older version may lack fields today's schema fills in (lessons, criteria), so it is
+ * not parsed first. A verdict of the current shape comes out as `redactVerdict` leaves it.
+ */
+export function redactStoredVerdict(verdict: ReviewVerdict): ReviewVerdict {
+  return redactStrings(verdict) as ReviewVerdict;
+}
+
+function redactStrings<T>(value: T): T {
+  if (typeof value === "string") return redactDetail(value) as T;
+  if (Array.isArray(value)) return value.map((v: unknown) => redactStrings(v)) as T;
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, v]) => [key, redactStrings(v)]),
+    ) as T;
+  }
+  return value;
+}

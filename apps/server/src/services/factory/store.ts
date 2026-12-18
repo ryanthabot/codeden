@@ -229,6 +229,21 @@ export class FactoryStore {
   }
 
   /**
+   * Every item with a stored review verdict, whatever its project or stage: the one-time pass
+   * that redacts verdicts stored before `submitReview` did (`review-backfill.ts`) reads them
+   * without loading the rest. Runs at startup, outside a tick: it reads the database.
+   */
+  itemsWithReview(): FactoryItem[] {
+    const review = sql`json_extract(${factoryItems.item}, '$.review')`;
+    return this.db
+      .select()
+      .from(factoryItems)
+      .where(sql`${review} is not null`)
+      .all()
+      .map((r) => withItemDefaults(r.item));
+  }
+
+  /**
    * Items whose spot-check (`spot-checks.ts`) is pending, or, with `checkedSince`, was recorded at
    * or after it. Every one, however old the merge: a spot-check waits until a person looks.
    */

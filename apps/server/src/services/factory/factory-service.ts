@@ -80,6 +80,7 @@ import { localDay } from "./policy";
 import { assertNoMergedPr } from "./pr-gone";
 import { ProviderBackoffStore } from "./provider-backoffs";
 import { settleRegressionsOnResume } from "./revert";
+import { redactStoredReviews } from "./review-backfill";
 import { buildScorecard } from "./scorecard";
 import { runScoutNow } from "./scout";
 import { fileIssue, planRound, reportFindings } from "./scout-reports";
@@ -233,6 +234,13 @@ export class FactoryService {
   }
 
   start(): void {
+    // Verdicts stored before submitReview redacted them are repaired once, before anything
+    // reads them (#160); a failure here is logged, not fatal, and retried on the next start.
+    try {
+      redactStoredReviews(this.ctx);
+    } catch (error) {
+      this.deps.log?.(`factory: redacting stored reviews: ${errorMessage(error)}`);
+    }
     settleLegacyCiNotices(this.ctx);
     this.unsubscribe ??= this.deps.store.subscribe((events) => this.onEvents(events));
     if (this.deps.options?.autoTick === false) return;

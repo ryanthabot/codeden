@@ -1,6 +1,7 @@
 import type { FactoryItem, ReviewVerdictInit } from "@codeden/contracts";
 import { ReviewVerdict } from "@codeden/contracts";
 import { afterEach, describe, expect, it } from "vitest";
+import { redactStoredReviews } from "../src/services/factory/review-backfill";
 import { createFactoryEnv, type FactoryEnv } from "./support/factory-env";
 
 /**
@@ -165,6 +166,47 @@ describe("factory secrets", () => {
     expect(stored).toContain("src/config.ts:40");
     for (const secret of [SECRET, MCP_TOKEN, BEARER, "MIIEowIBAAKCAQEA1234"])
       expect(stored).not.toContain(secret);
+  });
+
+  it("redacts a verdict stored before the redaction fix, once", () => {
+    env = createFactoryEnv();
+    const old = backlogItem();
+    // What a version before #141 stored: the reviewer's text as it came, in an older shape
+    // (no criteria or lessons, which today's schema fills in).
+    env.factory.data.updateItem(old.id, (i) => ({
+      ...i,
+      review: {
+        verdict: "request_changes",
+        summary: `src/auth.ts:12 logs this header:\nAuthorization: Bearer ${BEARER}`,
+        vision: { aligned: false, note: `It stores ${SECRET}` },
+        tests: { adequate: false },
+        security: { concerns: [`src/config.ts:40 holds ${MCP_TOKEN}`] },
+        lessons: [`Never log ${SECRET}`],
+      } as unknown as NonNullable<FactoryItem["review"]>,
+    }));
+    const safe = backlogItem();
+    env.factory.data.updateItem(safe.id, (i) => ({
+      ...i,
+      review: ReviewVerdict.parse({ ...APPROVE, summary: "The token is [redacted] in src/a.ts" }),
+    }));
+    const safeBefore = JSON.stringify(item(safe.id).review);
+
+    // The pass the server runs on startup.
+    env.factory.start();
+
+    const stored = JSON.stringify(item(old.id).review);
+    expect(stored).toContain("[redacted]");
+    // What it found and where stays readable.
+    expect(stored).toContain("src/auth.ts:12");
+    expect(stored).toContain("src/config.ts:40");
+    for (const secret of [SECRET, MCP_TOKEN, BEARER]) expect(stored).not.toContain(secret);
+    // A verdict that was already redacted stays as it was.
+    expect(JSON.stringify(item(safe.id).review)).toBe(safeBefore);
+
+    // Idempotent: a second pass changes nothing and appends nothing.
+    const head = env.store.headSeq();
+    expect(redactStoredReviews(env.factory.ctx)).toBe(0);
+    expect(env.store.headSeq()).toBe(head);
   });
 
   it("redacts a reproduction report where it is stored and commented", async () => {
