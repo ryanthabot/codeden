@@ -62,6 +62,7 @@ function env(opts: {
   const logs: string[] = [];
   const timers = new Map<number, { fn: () => void; ms: number }>();
   const cleared: unknown[] = [];
+  const unrefed: number[] = [];
   let timerId = 0;
   const fallBack = vi.fn(async () => undefined);
   const switcher = new RoleLimitSwitch({
@@ -112,11 +113,12 @@ function env(opts: {
     setTimer: (fn, ms) => {
       const id = timerId++;
       timers.set(id, { fn, ms });
-      return id;
+      // As Node's timeout does, the handle can be unref'd: the fake records it.
+      return { id, unref: () => void unrefed.push(id) };
     },
     clearTimer: (handle: unknown) => {
       cleared.push(handle);
-      timers.delete(handle as number);
+      timers.delete((handle as { id: number }).id);
     },
   });
   return {
@@ -128,6 +130,7 @@ function env(opts: {
     logs,
     timers,
     cleared,
+    unrefed,
     fallBack,
     meta: () => meta,
   };
@@ -556,6 +559,29 @@ describe("RoleLimitSwitch", () => {
     e.switcher.onEvents([failed()]);
     await e.switcher.idle();
     expect(e.updates.length).toBe(1);
+  });
+
+  it("does not let a pending switch's timeout keep the server alive, and clears it on shutdown", async () => {
+    const released: string[] = [];
+    const e = env({
+      // The switch hangs on the readiness check, so its timeout stays armed.
+      ready: () => new Promise<string[]>(() => {}),
+      continuations: {
+        hold: () => {},
+        takenOver: () => {},
+        release: (id, turn) => void released.push(`${id}:${turn}`),
+      },
+    });
+    e.switcher.onEvents([failed()]);
+    await settle();
+    expect(e.timers.size).toBe(1);
+    // The two-minute timeout is unref'd: on its own it can't keep the process alive.
+    expect(e.unrefed).toEqual([0]);
+    // Shutdown clears it instead of waiting it out, and lets the failed turn go.
+    e.switcher.dispose();
+    expect(e.timers.size).toBe(0);
+    await e.switcher.idle();
+    expect(released).toEqual(["s1:u1"]);
   });
 
   it("releases the continuation when the fallback is refused", async () => {

@@ -157,6 +157,8 @@ export class RoleLimitSwitch {
     string,
     { timer: ArmedRetry; first: Sent | undefined; at: string | null; fallback: RoleFallback }
   >();
+  /** A switch's timeout still armed, with what abandons it: shutdown clears them all. */
+  private readonly switchTimeouts = new Map<unknown, () => void>();
   /** Configured models already reported as removed, by session and target. */
   private readonly noticedRemoved = new Set<string>();
   /** Failing providers already reported as unable to start a role, by role, project and provider. */
@@ -262,6 +264,13 @@ export class RoleLimitSwitch {
   }
 
   dispose(): void {
+    // A pending switch's timeout must not keep the server alive on shutdown: clear it and let
+    // the switch go (the turn returns to the automatic retry, which does nothing once stopped).
+    for (const [timer, abandon] of this.switchTimeouts) {
+      this.clearTimer(timer);
+      abandon();
+    }
+    this.switchTimeouts.clear();
     for (const entry of this.waiting.values()) this.cancelRetry(entry.timer);
     this.waiting.clear();
   }
@@ -329,13 +338,18 @@ export class RoleLimitSwitch {
    */
   private async run(sessionId: string, turnId: string, hit: LimitHit): Promise<void> {
     const state = { abandoned: false };
-    let timer: unknown;
+    let abandon = () => {};
     const timeout = new Promise<"timeout">((resolve) => {
-      timer = this.setTimer(() => {
+      abandon = () => {
         state.abandoned = true;
         resolve("timeout");
-      }, this.switchTimeoutMs);
+      };
     });
+    const timer = this.setTimer(abandon, this.switchTimeoutMs);
+    // The timeout bounds a hung step while the server runs: it must not keep the process
+    // alive on its own, and shutdown clears it (`dispose`).
+    (timer as { unref?: () => void }).unref?.();
+    this.switchTimeouts.set(timer, abandon);
     try {
       const outcome = await Promise.race([
         this.switch(sessionId, hit, () => !state.abandoned).then((taken): "taken" | "released" =>
@@ -357,6 +371,7 @@ export class RoleLimitSwitch {
       this.deps.continuations?.release(sessionId, turnId);
       this.deps.log?.(`provider switch: ${errorMessage(error)}`);
     } finally {
+      this.switchTimeouts.delete(timer);
       this.clearTimer(timer);
     }
   }
