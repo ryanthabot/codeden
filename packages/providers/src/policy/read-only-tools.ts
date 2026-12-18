@@ -61,8 +61,11 @@ export interface GhChange {
   reason: string;
 }
 
-/** The group and verb of `gh`'s lower-cased arguments, skipping the valued global flags. */
-function ghGroupAndVerb(words: string[]): { group?: string; verb?: string } {
+/**
+ * The group and verb of `gh`'s arguments, skipping the valued global flags. The words are
+ * compared lower-cased by callers that want case-insensitive commands.
+ */
+export function ghGroupAndVerb(words: string[]): { group?: string; verb?: string } {
   const positional: string[] = [];
   for (let i = 0; i < words.length; i += 1) {
     const arg = words[i] as string;
