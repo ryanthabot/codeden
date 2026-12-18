@@ -222,17 +222,16 @@ export class SessionRepo {
     this.db.update(sessions).set({ startMeta: meta }).where(eq(sessions.id, id)).run();
   }
 
-  /** Current role sessions with a limit wait (`RoleLimitSwitch`), to arm again after a restart. */
+  /**
+   * Role sessions with a limit wait (`RoleLimitSwitch`), archived ones included: a restart
+   * arms the current waits again and drops the ones an archived session kept from an older
+   * build, which a later restore would otherwise re-arm.
+   */
   limitWaits(): { session: Session; wait: LimitWait }[] {
     const rows = this.db
       .select()
       .from(sessions)
-      .where(
-        and(
-          isNull(sessions.archivedAt),
-          sql`json_extract(${sessions.startMeta}, '$.limitWait') is not null`,
-        ),
-      )
+      .where(sql`json_extract(${sessions.startMeta}, '$.limitWait') is not null`)
       .all();
     const waits: { session: Session; wait: LimitWait }[] = [];
     for (const row of rows) {
