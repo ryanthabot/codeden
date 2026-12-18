@@ -80,8 +80,27 @@ describe("a push that updates anything but the session's own branch asks (#92)",
     expect(risk.risky ? risk.action : null, command).toBe("git_destructive");
   });
 
+  /**
+   * #159: a retarget inside a subshell, a block or `bash -c` writes the branch's upstream to the
+   * repository's config like one in the line itself, so a later bare push follows it too.
+   */
+  it.each([
+    "(git branch -u origin/main) && git push",
+    "echo $(git branch -u origin/main) && git push",
+    "{ git branch -u origin/main; } && git push",
+    'bash -c "git branch -u origin/main" && git push',
+    `sh -c 'git config branch.${OWN}.merge refs/heads/main' && git push`,
+    "git branch -u origin/main | cat && git push",
+  ])("asks for a bare push after a retarget in a nested command: %s (#159)", (command) => {
+    const risk = classifyCommand(command, worktree);
+    expect(risk.risky ? risk.action : null, command).toBe("git_destructive");
+  });
+
   it.each([
     "git status && git push",
+    `(git branch -u origin/${OWN}) && git push`,
+    'bash -c "git status" && git push',
+    `bash -c "git branch -u origin/main" && git push origin HEAD:${OWN}`,
     `git branch -u origin/${OWN} && git push`,
     `git config branch.${OWN}.merge refs/heads/${OWN} && git push`,
     "git config branch.other.merge refs/heads/main && git push",
